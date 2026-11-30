@@ -1,6 +1,7 @@
 package coint.restart;
 
 import java.io.File;
+import java.io.IOException;
 import java.text.SimpleDateFormat;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
@@ -26,8 +27,6 @@ import coint.network.WorldTravelNetwork;
 import cpw.mods.fml.common.eventhandler.SubscribeEvent;
 import cpw.mods.fml.common.gameevent.PlayerEvent;
 import cpw.mods.fml.common.gameevent.TickEvent;
-import serverutils.lib.data.Universe;
-import serverutils.task.backup.BackupTask;
 
 public final class RestartManager {
 
@@ -55,8 +54,8 @@ public final class RestartManager {
     private int lastSecond = -1;
     private boolean joinsLocked;
     private boolean cancelAfterBackup;
-    private String backupName = "";
-    private File backupFile;
+    private ServerUtilitiesBackup backupApi;
+    private ServerUtilitiesBackup.Job backupJob;
     private long backupStartedAt;
     private long autoSkipUntilMillis;
     private int autoCheckTicks;
@@ -75,8 +74,7 @@ public final class RestartManager {
         lastSecond = -1;
         unlockJoins();
         cancelAfterBackup = false;
-        backupName = "";
-        backupFile = null;
+        backupJob = null;
         backupStartedAt = 0L;
 
         int remaining = getRemainingSeconds();
@@ -172,9 +170,7 @@ public final class RestartManager {
         }
 
         if (phase == Phase.WAITING_BACKUP) {
-            if (BackupTask.thread == null) {
-                startFinalBackup(server);
-            }
+            tryStartFinalBackup(server);
             return;
         }
 
@@ -245,8 +241,7 @@ public final class RestartManager {
         lastSecond = -1;
         unlockJoins();
         cancelAfterBackup = false;
-        backupName = "";
-        backupFile = null;
+        backupJob = null;
         backupStartedAt = 0L;
 
         int remaining = getRemainingSeconds();
@@ -326,6 +321,15 @@ public final class RestartManager {
         }
 
         if (remaining <= 10 && !joinsLocked) {
+            if (backupApi == null) {
+                try {
+                    backupApi = ServerUtilitiesBackup.detect();
+                } catch (ReflectiveOperationException | RuntimeException | LinkageError failure) {
+                    CointCore.LOG.error("[Restart] Could not resolve the ServerUtilities backup API", failure);
+                    failAndUnlock(server);
+                    return;
+                }
+            }
             joinsLocked = true;
             sendAllAway(server);
         }
@@ -346,54 +350,51 @@ public final class RestartManager {
         }
 
         phase = Phase.WAITING_BACKUP;
-        if (BackupTask.thread == null) {
-            startFinalBackup(server);
-        } else {
+        tryStartFinalBackup(server);
+        if (phase == Phase.WAITING_BACKUP) {
             CointCore.LOG.info("[Restart] Waiting for an already running ServerUtilities backup");
         }
     }
 
-    private void startFinalBackup(MinecraftServer server) {
-        backupName = "restart-" + new SimpleDateFormat("yyyy-MM-dd-HH-mm-ss", Locale.ROOT).format(new Date());
-        backupFile = new File(BackupTask.BACKUP_FOLDER, backupName + ".zip");
-        if (backupFile.exists() && !backupFile.delete()) {
-            CointCore.LOG.warn("[Restart] Could not remove existing backup file {}", backupFile.getAbsolutePath());
-        }
-
-        broadcastState(true, 0, "restarting");
-        phase = Phase.BACKUP;
-        backupStartedAt = System.currentTimeMillis();
-        CointCore.LOG.info("[Restart] Starting final backup {}", backupName);
-
+    private void tryStartFinalBackup(MinecraftServer server) {
         try {
-            new BackupTask(server, backupName).execute(Universe.get());
-        } catch (Throwable t) {
-            CointCore.LOG.error("[Restart] Could not start ServerUtilities backup", t);
+            if (backupApi.isBusy()) return;
+            long start = System.currentTimeMillis();
+            String name = "restart-" + new SimpleDateFormat("yyyy-MM-dd-HH-mm-ss", Locale.ROOT).format(new Date(start));
+            ServerUtilitiesBackup.Job job = backupApi.start(server, name);
+            if (job == null) return;
+
+            backupJob = job;
+            backupStartedAt = start;
+            phase = Phase.BACKUP;
+            CointCore.LOG.info("[Restart] Started final backup {}", name);
+        } catch (Exception | LinkageError failure) {
+            CointCore.LOG.error("[Restart] Could not start ServerUtilities backup", failure);
             failAndUnlock(server);
         }
     }
 
     private void tickBackup(MinecraftServer server) {
-        if (BackupTask.thread != null) {
-            return;
-        }
         if (System.currentTimeMillis() - backupStartedAt < 1500L) {
             return;
         }
 
-        if (backupFile == null || !backupFile.isFile() || backupFile.length() <= 0L) {
-            CointCore.LOG.error("[Restart] Final backup file was not created successfully: {}", backupFile);
+        File backupFile;
+        try {
+            backupFile = backupJob.poll();
+            if (backupFile == null) return;
+            if (!backupFile.isFile() || backupFile.length() <= 0L) {
+                throw new IOException("Final backup archive was not created: " + backupFile);
+            }
+        } catch (Exception | LinkageError failure) {
+            CointCore.LOG.error("[Restart] Final backup failed", failure);
             failAndUnlock(server);
             return;
         }
 
         if (cancelAfterBackup) {
             CointCore.LOG.info("[Restart] Backup completed, restart was cancelled");
-            unlockJoins();
-            phase = Phase.IDLE;
-            source = Source.NONE;
-            cancelAfterBackup = false;
-            broadcastState(false, 0, "");
+            clear(true);
             broadcastChat(server, "§a[Restart] §fРестарт отменён. Вход на сервер снова открыт.");
             return;
         }
@@ -405,11 +406,7 @@ public final class RestartManager {
     }
 
     private void failAndUnlock(MinecraftServer server) {
-        phase = Phase.IDLE;
-        source = Source.NONE;
-        unlockJoins();
-        cancelAfterBackup = false;
-        broadcastState(false, 0, "");
+        clear(true);
         broadcastChat(server, "§c[Restart] §fРестарт отменён. Сервер продолжает работу.");
     }
 
@@ -504,8 +501,7 @@ public final class RestartManager {
         lastSecond = -1;
         unlockJoins();
         cancelAfterBackup = false;
-        backupName = "";
-        backupFile = null;
+        backupJob = null;
         backupStartedAt = 0L;
         if (notify) {
             broadcastState(false, 0, "");

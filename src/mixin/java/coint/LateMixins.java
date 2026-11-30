@@ -3,6 +3,10 @@ package coint;
 import com.gtnewhorizon.gtnhmixins.builders.IMixins;
 import com.gtnewhorizon.gtnhmixins.builders.MixinBuilder;
 
+import cpw.mods.fml.common.Loader;
+import cpw.mods.fml.common.ModContainer;
+import cpw.mods.fml.common.versioning.DefaultArtifactVersion;
+
 public enum LateMixins implements IMixins {
 
     AE2FLUIDCRAFT(new MixinBuilder("AE2 Fluid Crafting").addRequiredMod(TargetMod.AE2FLUIDCRAFT)
@@ -79,7 +83,8 @@ public enum LateMixins implements IMixins {
         .setPhase(Phase.LATE)
         .addCommonMixins("galacticraft.MixinGCPlayerHandler")),
 
-    GREGTECH(new MixinBuilder("GregTech").addRequiredMod(TargetMod.GREGTECH)
+    GREGTECH_LEGACY_ENERGY(new MixinBuilder("GregTech legacy energy routing").addRequiredMod(TargetMod.GREGTECH)
+        .setApplyIf(LateMixins::needsLegacyEnergyPatches)
         .setPhase(Phase.LATE)
         .addCommonMixins(
             "gregtech.AccessorNodeList",
@@ -155,6 +160,15 @@ public enum LateMixins implements IMixins {
 
     LateMixins(MixinBuilder builder) {
         this.builder = builder;
+    }
+
+    private static boolean needsLegacyEnergyPatches() {
+        // GT5U 5.09.55.20 added stale-route detection and rebuilds when a machine changes its EU faces.
+        ModContainer gregTech = Loader.instance()
+            .getIndexedModList()
+            .get("gregtech");
+        return gregTech != null && gregTech.getProcessedVersion()
+            .compareTo(new DefaultArtifactVersion("5.09.55.20")) < 0;
     }
 
     @Override
