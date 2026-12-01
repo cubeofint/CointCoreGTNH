@@ -13,7 +13,6 @@ import net.minecraft.util.ChatComponentText;
 import net.minecraft.util.EnumChatFormatting;
 
 import com.google.common.base.Joiner;
-import com.mojang.authlib.GameProfile;
 
 import coint.cluster.ClusterSanctions;
 import coint.player.CointPlayer;
@@ -78,7 +77,7 @@ public class CommandMute extends CommandBase {
         String name;
         CointPlayer player = null;
         try {
-            player = CointPlayer.get(args[0].toLowerCase());
+            player = CointPlayer.get(args[0]);
         } catch (PlayerNotFoundException e) {
             // Never played here: with shared mutes he can still be muted for the servers he plays on.
             if (!ClusterSanctions.sharesMutes()) {
@@ -91,18 +90,20 @@ public class CommandMute extends CommandBase {
             ClusterSanctions
                 .publishMute(player.getId(), name, sender.getCommandSenderName(), reason, player.getMute().expiresAt);
         } else {
-            GameProfile profile = ClusterSanctions.profileFor(args[0]);
-            if (profile == null || profile.getId() == null) {
-                throw new PlayerNotFoundException();
-            }
-            name = profile.getName();
-            ClusterSanctions.publishMute(
-                profile.getId(),
-                name,
-                sender.getCommandSenderName(),
-                reason,
-                System.currentTimeMillis() + durationMs);
+            String muteReason = reason;
+            ClusterSanctions.withClusterProfile(
+                sender,
+                args[0],
+                profile -> ClusterSanctions.publishMute(
+                    profile.getId(),
+                    profile.getName(),
+                    sender.getCommandSenderName(),
+                    muteReason,
+                    System.currentTimeMillis() + durationMs));
+            return;
         }
+
+        if (ClusterSanctions.sharesMutes()) return;
 
         ChatComponentText message = new ChatComponentText(
             EnumChatFormatting.GOLD + sender.getCommandSenderName()

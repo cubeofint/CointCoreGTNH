@@ -131,6 +131,8 @@ public enum LateMixins implements IMixins {
             "serverutilities.MixinClaimedChunksDisabledRightClick",
             "serverutilities.MixinCmdTPACluster",
             "serverutilities.MixinCmdTPAcceptCluster",
+            "serverutilities.MixinCmdInvCluster",
+            "serverutilities.MixinInvseeContainerTarget",
             "serverutilities.MixinServerUtilitiesPlayerDataNickSync")
         .addClientMixins("serverutilities.MixinMessageUpdateTabName")),
 

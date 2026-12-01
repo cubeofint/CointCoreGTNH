@@ -9,8 +9,6 @@ import net.minecraft.command.WrongUsageException;
 import net.minecraft.entity.player.EntityPlayer;
 import net.minecraft.util.ChatComponentText;
 
-import com.mojang.authlib.GameProfile;
-
 import coint.cluster.ClusterSanctions;
 import coint.player.CointPlayer;
 import serverutils.lib.data.ForgePlayer;
@@ -65,7 +63,7 @@ public class CommandUnmute extends CommandBase {
 
         CointPlayer player = null;
         try {
-            player = CointPlayer.get(args[0].toLowerCase());
+            player = CointPlayer.get(args[0]);
         } catch (PlayerNotFoundException e) {
             // Never played here: with shared mutes his mute on the other servers can still go.
             if (!ClusterSanctions.sharesMutes()) {
@@ -78,12 +76,11 @@ public class CommandUnmute extends CommandBase {
             name = player.getName();
             ClusterSanctions.publishUnmute(player.getId(), name);
         } else {
-            GameProfile profile = ClusterSanctions.profileFor(args[0]);
-            if (profile == null || profile.getId() == null) {
-                throw new PlayerNotFoundException();
-            }
-            name = profile.getName();
-            ClusterSanctions.publishUnmute(profile.getId(), name);
+            ClusterSanctions.withClusterProfile(sender, args[0], profile -> {
+                ClusterSanctions.publishUnmute(profile.getId(), profile.getName());
+                sender.addChatMessage(new ChatComponentText("Вытащили кляп у " + profile.getName()));
+            });
+            return;
         }
 
         sender.addChatMessage(new ChatComponentText("Вытащили кляп у " + name));

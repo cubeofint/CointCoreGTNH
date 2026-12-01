@@ -1,5 +1,6 @@
 package coint.cluster;
 
+import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
@@ -37,11 +38,35 @@ final class SanctionStore {
                 + ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4");
     }
 
+    static void createNoticeTable(Statement s) throws SQLException {
+        s.executeUpdate(
+            "CREATE TABLE IF NOT EXISTS cluster_sanction_notices (id CHAR(36) NOT NULL PRIMARY KEY, "
+                + "created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP, "
+                + "INDEX idx_sanction_notice_time (created_at)) ENGINE=InnoDB");
+    }
+
     /**
      * Stores a ban, pardon, mute or unmute made on this server. A pardon keeps what the row said of the ban. One that
      * is {@link ClusterSanctions.Row#onlyIfMissing} only goes in when the network knows nothing of that player yet.
      */
     static void write(ClusterDatabase db, ClusterSanctions.Row row, String nodeId) throws SQLException {
+        if (row.noticeId == null) {
+            write(db.connection(), row, nodeId);
+            return;
+        }
+        db.transaction(connection -> {
+            try (PreparedStatement p = connection
+                .prepareStatement("INSERT IGNORE INTO cluster_sanction_notices (id) VALUES (?)")) {
+                p.setString(1, row.noticeId);
+                if (p.executeUpdate() == 0) return null;
+            }
+            write(connection, row, nodeId);
+            ClusterSanctions.writeNotice(connection, nodeId, row.kind, row.name, ClusterSanctions.noticeText(row));
+            return null;
+        });
+    }
+
+    private static void write(Connection connection, ClusterSanctions.Row row, String nodeId) throws SQLException {
         String sql = "INSERT " + (row.onlyIfMissing ? "IGNORE " : "")
             + "INTO cluster_sanctions (kind, target, name, issuer, reason, created_ms, expires_ms, removed, node_id, updated_ms) "
             + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, "
@@ -59,8 +84,7 @@ final class SanctionStore {
                 + keepIfRemoved("expires_ms")
                 + ", removed = VALUES(removed), node_id = VALUES(node_id), updated_ms = VALUES(updated_ms)";
         }
-        try (PreparedStatement p = db.connection()
-            .prepareStatement(sql)) {
+        try (PreparedStatement p = connection.prepareStatement(sql)) {
             p.setString(1, row.kind);
             p.setString(2, ClusterDatabase.clip(row.target, 64));
             p.setString(3, ClusterDatabase.clip(row.name, 32));
@@ -115,12 +139,17 @@ final class SanctionStore {
 
     /** Pardons and run-out bans nobody has touched for {@code days} days. */
     static void prune(ClusterDatabase db, int days) throws SQLException {
-        try (PreparedStatement p = db.connection()
-            .prepareStatement(
-                "DELETE FROM cluster_sanctions WHERE (removed OR (expires_ms IS NOT NULL AND expires_ms < " + NOW_MS
-                    + ")) AND updated_ms < "
-                    + NOW_MS
-                    + " - ? * 86400000")) {
+        Connection c = db.connection();
+        try (PreparedStatement p = c.prepareStatement(
+            "DELETE FROM cluster_sanctions WHERE (removed OR (expires_ms IS NOT NULL AND expires_ms < " + NOW_MS
+                + ")) AND updated_ms < "
+                + NOW_MS
+                + " - ? * 86400000")) {
+            p.setInt(1, days);
+            p.executeUpdate();
+        }
+        try (PreparedStatement p = c
+            .prepareStatement("DELETE FROM cluster_sanction_notices WHERE created_at < NOW() - INTERVAL ? DAY")) {
             p.setInt(1, days);
             p.executeUpdate();
         }

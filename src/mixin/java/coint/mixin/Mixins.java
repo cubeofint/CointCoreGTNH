@@ -54,6 +54,7 @@ public enum Mixins implements IMixins {
         "minecraft.MixinNetHandlerStatusServerLocalCounts",
         "minecraft.AccessorUserListEntry",
         "minecraft.MixinBanEntryClusterView",
+        "minecraft.MixinUserListBanStart",
         "minecraft.MixinUserListClusterSync",
         "minecraft.MixinCommandListPlayersCluster",
         "minecraft.MixinMinecraftServerClusterNames",

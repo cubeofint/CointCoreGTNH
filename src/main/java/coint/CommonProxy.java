@@ -5,6 +5,7 @@ import net.minecraft.network.NetworkManager;
 import com.gtnewhorizon.gtnhlib.config.ConfigException;
 
 import coint.cluster.ClusterPolls;
+import coint.cluster.InventoryNetwork;
 import coint.cluster.PollNetwork;
 import coint.commands.CmdRegistry;
 import coint.commands.spy.DmLogger;
@@ -66,6 +67,7 @@ public class CommonProxy {
         EventNei.initNetwork();
         LiteCraftingMode.initNetwork();
         PollNetwork.init();
+        InventoryNetwork.init();
         coint.cluster.TeamHistoryNetwork.init();
         coint.migration.MigrationNetwork.init();
         coint.supply.SupplyBlocks.register();
@@ -119,6 +121,8 @@ public class CommonProxy {
     public void receivePoll(NetworkManager connection, PollNetwork.Prompt prompt) {}
 
     public void receivePollReply(NetworkManager connection, PollNetwork.Reply reply) {}
+
+    public void receiveInventory(NetworkManager connection, InventoryNetwork.Update update) {}
 
     public void receiveTeamHistory(coint.cluster.PacketTeamHistory packet) {}
 

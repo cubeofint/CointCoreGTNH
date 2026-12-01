@@ -89,6 +89,7 @@ public final class ClusterService {
     private static long nextHeartbeatAt, nextPollAt;
     /** The players of the other servers in the tab list: name, and the name of their server. */
     private static Map<String, String> remoteTab = Collections.emptyMap();
+    private static Map<String, String> remoteTabNodes = Collections.emptyMap();
     private static Set<String> remoteOnlineNames = Collections.emptySet();
     private static int remoteCapacity;
     private static long remoteOnlineUpdated;
@@ -216,6 +217,7 @@ public final class ClusterService {
         ClusterTpa.reset();
         ClusterCommands.reset();
         ClusterSanctions.reset();
+        ClusterInventories.reset();
         ClusterPlayerResets.reset();
         running = true;
         CointCore.LOG.info("[Cluster] Starting as node '{}' ({})", nodeId, displayName);
@@ -241,6 +243,7 @@ public final class ClusterService {
         stopWorker();
         clearRemoteTab();
         ClusterSanctions.reset();
+        ClusterInventories.reset();
     }
 
     private static void stopWorker() {
@@ -387,6 +390,14 @@ public final class ClusterService {
         return remoteTab;
     }
 
+    public static String remoteTabNode(String name) {
+        return remoteTabNodes.getOrDefault(name, "");
+    }
+
+    public static String remoteTabDisplay(String name) {
+        return remoteDisplay.get(name);
+    }
+
     @SubscribeEvent
     public static void onServerTick(TickEvent.ServerTickEvent event) {
         if (event.phase != TickEvent.Phase.END) {
@@ -401,6 +412,7 @@ public final class ClusterService {
         }
         long now = System.currentTimeMillis();
         ClusterPlayerResets.tick(now);
+        ClusterInventories.tick(now);
         CointConfig.Cluster config = CointConfig.cluster;
         if (now >= nextHeartbeatAt && heartbeatInFlight.compareAndSet(false, true)) {
             nextHeartbeatAt = now + config.heartbeatSeconds * 1000L;
@@ -420,6 +432,7 @@ public final class ClusterService {
     public static void onPlayerLogin(PlayerEvent.PlayerLoggedInEvent event) {
         if (event.player instanceof EntityPlayerMP player) {
             ClusterSanctions.onLogin(player);
+            ClusterWarnings.onLogin(player);
             ClusterTpa.onLogin(player);
             Map<String, String> names = new HashMap<>();
             for (String name : remoteTab.keySet()) {
@@ -499,9 +512,11 @@ public final class ClusterService {
 
     @SubscribeEvent
     public static void onPlayerLogout(PlayerEvent.PlayerLoggedOutEvent event) {
-        if (!running || !(event.player instanceof EntityPlayerMP player) || ServerUtils.isVanished(player)) {
+        if (!running || !(event.player instanceof EntityPlayerMP player)) {
             return;
         }
+        ClusterInventories.logout(player);
+        if (ServerUtils.isVanished(player)) return;
         ClusterDatabase.PlayerRow row = row(player);
         ClusterDatabase db = database;
         String id = nodeId;
@@ -517,6 +532,7 @@ public final class ClusterService {
     private static void pollChat() {
         ClusterDatabase db = database;
         String id = nodeId;
+        boolean inventoryReply = ClusterInventories.awaitingReply();
         submit(() -> {
             try {
                 if (chatReadFrom < 0) {
@@ -531,7 +547,7 @@ public final class ClusterService {
                         continue;
                     }
                     chatReadFrom = Math.max(chatReadFrom, row.id);
-                    if (!row.own) {
+                    if (!row.own || ClusterSanctions.KIND_NOTICE.equals(row.kind)) {
                         fresh.add(row);
                     }
                 }
@@ -539,10 +555,18 @@ public final class ClusterService {
                 if (!fresh.isEmpty()) {
                     results.add(() -> showChat(fresh));
                 }
+                InventoryStore.Batch inventories = InventoryStore.poll(db, id, inventoryReply);
+                if (!inventories.requests()
+                    .isEmpty()
+                    || !inventories.replies()
+                        .isEmpty()) {
+                    results.add(() -> ClusterInventories.apply(inventories));
+                }
                 long now = System.currentTimeMillis();
                 if (now >= nextPruneAt) {
                     nextPruneAt = now + PRUNE_EVERY_MS;
                     db.pruneChat(CHAT_KEEP_MINUTES);
+                    InventoryStore.prune(db);
                 }
             } catch (SQLException e) {
                 logError("read chat", e);
@@ -584,6 +608,10 @@ public final class ClusterService {
             return;
         }
         for (ClusterDatabase.ChatRow row : rows) {
+            if (ClusterSanctions.KIND_NOTICE.equals(row.kind)) {
+                ClusterSanctions.receiveNotice(row);
+                continue;
+            }
             if (ClusterEntryQueue.KIND.equals(row.kind)) {
                 ClusterEntryQueue.onMessage(row);
                 continue;
@@ -654,10 +682,12 @@ public final class ClusterService {
 
     private static void applyRemoteTab(List<ClusterDatabase.RemotePlayer> players) {
         Map<String, String> next = new HashMap<>();
+        Map<String, String> nextNodes = new HashMap<>();
         Map<String, String> nextDisplay = new HashMap<>();
         if (running) {
             for (ClusterDatabase.RemotePlayer player : players) {
                 next.put(player.name, player.nodeName);
+                nextNodes.put(player.name, player.nodeId);
                 if (player.display != null) {
                     nextDisplay.put(player.name, player.display);
                 }
@@ -665,6 +695,7 @@ public final class ClusterService {
         }
         Map<String, String> previous = remoteTab;
         Map<String, String> previousDisplay = remoteDisplay;
+        remoteTabNodes = Collections.unmodifiableMap(nextNodes);
         if (next.equals(previous) && nextDisplay.equals(previousDisplay)) {
             return;
         }
@@ -701,6 +732,7 @@ public final class ClusterService {
     private static void clearRemoteTab() {
         applyRemoteTab(Collections.emptyList());
         remoteTab = Collections.emptyMap();
+        remoteTabNodes = Collections.emptyMap();
         remoteOnlineNames = Collections.emptySet();
         remoteOnlineUpdated = 0;
         remoteDisplay = Collections.emptyMap();

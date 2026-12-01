@@ -562,8 +562,8 @@ public class CointConfig {
         @Config.RangeInt(min = 0, max = 600)
         public int hubReturnDelaySeconds;
 
-        @Config.Comment("Share bans, IP bans and mutes with the other servers: a ban or a pardon on one server "
-            + "(/ban, /tban, /ban-ip, /pardon, /pardon-ip, /mute, /unmute) holds on all of them")
+        @Config.Comment("Share bans, IP bans, mutes and warning history with the other servers. "
+            + "New player bans, mutes and warnings are announced on every node.")
         @Config.DefaultBoolean(true)
         public boolean sanctionsEnabled;
 

@@ -2,10 +2,13 @@ package coint.events;
 
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
 
 import net.minecraft.entity.player.EntityPlayerMP;
 import net.minecraft.network.PacketBuffer;
@@ -13,9 +16,14 @@ import net.minecraft.network.play.server.S3FPacketCustomPayload;
 
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
 import com.google.gson.JsonPrimitive;
 import com.gtnewhorizon.gtnhlib.eventbus.EventBusSubscriber;
 
+import coint.CointConfig;
+import coint.cluster.ClusterHomes;
+import coint.cluster.ClusterService;
+import coint.epochsync.EpochRegistry;
 import cpw.mods.fml.common.eventhandler.SubscribeEvent;
 import cpw.mods.fml.common.gameevent.PlayerEvent;
 import cpw.mods.fml.common.gameevent.TickEvent;
@@ -30,7 +38,9 @@ public final class TabRankSorter {
 
     private static final String CHANNEL = "SU|TabUD";
     private static final String DONOR_PREFIX_NODE = "serverutilities.chat.donor_prefix";
+    private static final String SORT_KEY = "cointTabOrder";
     private static final int UPDATE_INTERVAL_TICKS = 20;
+    private static final int[] DEFAULT_ORDER = { 1, -1, -1, -1 };
 
     private static final Set<String> STAFF_RANKS = new HashSet<>();
     private static final Set<String> DONOR_RANKS = new HashSet<>();
@@ -75,14 +85,19 @@ public final class TabRankSorter {
     }
 
     private static int ticks;
-    private static String lastState = "";
-    private static Set<String> lastCustomNames = new HashSet<>();
+    private static final Map<UUID, Snapshot> sent = new HashMap<>();
 
     @SubscribeEvent
     public static void onPlayerLogin(PlayerEvent.PlayerLoggedInEvent event) {
         if (!(event.player instanceof EntityPlayerMP player)) return;
-        Snapshot snapshot = buildSnapshot();
+        Snapshot snapshot = buildSnapshot(collectLines(), home(player));
         sendSnapshot(player, snapshot, new HashSet<>());
+        sent.put(player.getUniqueID(), snapshot);
+    }
+
+    @SubscribeEvent
+    public static void onPlayerLogout(PlayerEvent.PlayerLoggedOutEvent event) {
+        sent.remove(event.player.getUniqueID());
     }
 
     @SubscribeEvent
@@ -92,111 +107,134 @@ public final class TabRankSorter {
         ticks = 0;
         if (Ranks.INSTANCE == null) return;
 
-        Snapshot snapshot = buildSnapshot();
-        if (snapshot.state.equals(lastState)) return;
-
-        Set<String> removedCustom = new HashSet<>(lastCustomNames);
-        removedCustom.removeAll(snapshot.customNames);
-
+        List<TabLine> lines = collectLines();
+        Map<String, Snapshot> byHome = new HashMap<>();
         for (var forgePlayer : Universe.get()
             .getOnlinePlayers()) {
             EntityPlayerMP viewer = forgePlayer.getPlayer();
-            if (viewer != null) {
-                sendSnapshot(viewer, snapshot, removedCustom);
-            }
+            if (viewer == null) continue;
+            Snapshot snapshot = byHome.computeIfAbsent(home(viewer), node -> buildSnapshot(lines, node));
+            Snapshot previous = sent.put(viewer.getUniqueID(), snapshot);
+            if (previous != null && snapshot.state.equals(previous.state)) continue;
+            Set<String> removedCustom = previous == null ? new HashSet<>() : new HashSet<>(previous.customNames);
+            removedCustom.removeAll(snapshot.customNames);
+            sendSnapshot(viewer, snapshot, removedCustom);
         }
-
-        lastState = snapshot.state;
-        lastCustomNames = new HashSet<>(snapshot.customNames);
     }
 
-    private static Snapshot buildSnapshot() {
-        List<PlayerEntry> entries = new ArrayList<>();
+    private static String home(EntityPlayerMP viewer) {
+        String home = ClusterService.isRunning() ? ClusterHomes.homeOf(viewer.getUniqueID()) : null;
+        return home == null ? ClusterService.nodeId() : home;
+    }
+
+    private static List<TabLine> collectLines() {
+        List<TabLine> lines = new ArrayList<>();
+        Set<String> localNames = new HashSet<>();
         if (Ranks.INSTANCE != null) {
             for (var forgePlayer : Universe.get()
                 .getOnlinePlayers()) {
                 EntityPlayerMP player = forgePlayer.getPlayer();
                 if (player != null) {
-                    entries.add(createEntry(player));
+                    PlayerEntry entry = createEntry(player);
+                    localNames.add(entry.name.toLowerCase(Locale.ROOT));
+                    lines.add(new TabLine(entry.name, ClusterService.nodeId(), buildDisplayName(entry), order(entry)));
                 }
             }
         }
+        for (Map.Entry<String, String> remote : ClusterService.remoteTab()
+            .entrySet()) {
+            String name = remote.getKey();
+            if (localNames.contains(name.toLowerCase(Locale.ROOT))) continue;
+            lines.add(
+                new TabLine(
+                    name,
+                    ClusterService.remoteTabNode(name),
+                    "§7[" + remote.getValue() + "] §r" + ClusterService.remoteFormattedName(name),
+                    remoteOrder(ClusterService.remoteTabDisplay(name))));
+        }
+        return lines;
+    }
 
+    private static int nodeOrder(String node, String home, String hub) {
+        if (node.equalsIgnoreCase(hub)) return 3;
+        if (node.equalsIgnoreCase(home)) return 0;
+        if (node.equalsIgnoreCase("alpha")) return 1;
+        return 2;
+    }
+
+    private static Snapshot buildSnapshot(List<TabLine> lines, String home) {
+        String hub = CointConfig.cluster.hubNodeId.trim();
+        if (hub.isEmpty()) hub = "hub";
+        String hubId = hub;
+        List<TabLine> entries = new ArrayList<>(lines);
         entries.sort((a, b) -> {
-            int compare = Integer.compare(b.category, a.category);
+            int compare = Integer.compare(nodeOrder(a.node, home, hubId), nodeOrder(b.node, home, hubId));
             if (compare != 0) return compare;
-
-            if (a.category == 3) {
-                compare = Integer.compare(b.staffPriority, a.staffPriority);
-                if (compare != 0) return compare;
-                compare = Integer.compare(b.progressPriority, a.progressPriority);
-                if (compare != 0) return compare;
-                compare = Integer.compare(b.donorPriority, a.donorPriority);
-                if (compare != 0) return compare;
-            } else if (a.category == 2) {
-                compare = Integer.compare(b.donorPriority, a.donorPriority);
-                if (compare != 0) return compare;
-                compare = Integer.compare(b.progressPriority, a.progressPriority);
-                if (compare != 0) return compare;
-            } else {
-                compare = Integer.compare(b.progressPriority, a.progressPriority);
-                if (compare != 0) return compare;
-                compare = Integer.compare(b.otherPriority, a.otherPriority);
+            compare = a.node.compareToIgnoreCase(b.node);
+            if (compare != 0) return compare;
+            for (int i = 0; i < a.order.length; i++) {
+                compare = Integer.compare(b.order[i], a.order[i]);
                 if (compare != 0) return compare;
             }
-
             return a.name.compareToIgnoreCase(b.name);
         });
 
         JsonObject sortPacket = new JsonObject();
         sortPacket.addProperty("action", "sort");
         JsonArray order = new JsonArray();
-        for (PlayerEntry entry : entries) {
-            order.add(new JsonPrimitive(entry.name));
-        }
-        // Players of the other servers of the network go last, greyed, with their server.
-        java.util.Map<String, String> remote = coint.cluster.ClusterService.remoteTab();
-        List<String> remoteNames = new ArrayList<>();
-        Set<String> localNames = new HashSet<>();
-        for (PlayerEntry entry : entries) {
-            localNames.add(entry.name);
-        }
-        for (String name : remote.keySet()) {
-            if (!localNames.contains(name)) {
-                remoteNames.add(name);
-            }
-        }
-        remoteNames.sort(String.CASE_INSENSITIVE_ORDER);
-        for (String name : remoteNames) {
-            order.add(new JsonPrimitive(name));
-        }
-        sortPacket.add("order", order);
 
         JsonObject updatePacket = new JsonObject();
         updatePacket.addProperty("action", "update");
         JsonObject players = new JsonObject();
         Set<String> customNames = new HashSet<>();
-        for (PlayerEntry entry : entries) {
+        for (TabLine entry : entries) {
             // Override SU's chat-derived name for everyone, including players without a donor/staff rank.
             // Otherwise their optional team prefix leaks into the local tab list.
             JsonObject playerData = new JsonObject();
-            playerData.addProperty("displayName", buildDisplayName(entry));
+            playerData.addProperty("displayName", entry.display);
             players.add(entry.name, playerData);
             customNames.add(entry.name);
+            order.add(new JsonPrimitive(entry.name));
         }
-        for (String name : remoteNames) {
-            JsonObject playerData = new JsonObject();
-            playerData.addProperty(
-                "displayName",
-                "§7[" + remote.get(name) + "] §r" + coint.cluster.ClusterService.remoteFormattedName(name));
-            players.add(name, playerData);
-            customNames.add(name);
-        }
+        sortPacket.add("order", order);
         updatePacket.add("players", players);
 
         String sortJson = sortPacket.toString();
         String updateJson = updatePacket.toString();
         return new Snapshot(sortJson, updateJson, customNames, sortJson + '\n' + updateJson);
+    }
+
+    private static int[] order(PlayerEntry entry) {
+        int privilege = entry.category == 3 ? entry.staffPriority : entry.category == 2 ? entry.donorPriority : -1;
+        int tie = entry.category == 3 ? entry.donorPriority : entry.category == 1 ? entry.otherPriority : -1;
+        return new int[] { entry.category, privilege, entry.progressPriority, tie };
+    }
+
+    /** A vanilla chat component with optional sort metadata for newer cluster nodes. */
+    public static String clusterDisplay(EntityPlayerMP player) {
+        PlayerEntry entry = createEntry(player);
+        JsonArray rank = new JsonArray();
+        for (int priority : order(entry)) rank.add(new JsonPrimitive(priority));
+        JsonObject display = new JsonObject();
+        display.addProperty("text", buildDisplayName(entry));
+        display.add(SORT_KEY, rank);
+        return display.toString();
+    }
+
+    private static int[] remoteOrder(String json) {
+        if (json == null) return DEFAULT_ORDER;
+        try {
+            JsonArray rank = new JsonParser().parse(json)
+                .getAsJsonObject()
+                .getAsJsonArray(SORT_KEY);
+            if (rank == null || rank.size() != DEFAULT_ORDER.length) return DEFAULT_ORDER;
+            int[] priorities = new int[rank.size()];
+            for (int i = 0; i < priorities.length; i++) priorities[i] = rank.get(i)
+                .getAsInt();
+            return priorities;
+        } catch (RuntimeException ignored) {
+            return DEFAULT_ORDER;
+        }
     }
 
     private static PlayerEntry createEntry(EntityPlayerMP player) {
@@ -234,7 +272,8 @@ public final class TabRankSorter {
                     continue;
                 }
 
-                if (PROGRESS_RANKS.contains(normalized)) {
+                if (PROGRESS_RANKS.contains(normalized)
+                    || EpochRegistry.INST != null && EpochRegistry.INST.isEpoch(id)) {
                     if (priority > progressPriority) {
                         progressPriority = priority;
                         progressRank = rank;
@@ -405,6 +444,19 @@ public final class TabRankSorter {
             this.otherPriority = otherPriority;
             this.primaryRank = primaryRank;
             this.progressRank = progressRank;
+        }
+    }
+
+    private static final class TabLine {
+
+        private final String name, node, display;
+        private final int[] order;
+
+        private TabLine(String name, String node, String display, int[] order) {
+            this.name = name;
+            this.node = node;
+            this.display = display;
+            this.order = order;
         }
     }
 

@@ -9,6 +9,7 @@ import net.minecraft.command.ICommandSender;
 import net.minecraft.command.PlayerNotFoundException;
 import net.minecraft.command.WrongUsageException;
 import net.minecraft.entity.player.EntityPlayer;
+import net.minecraft.entity.player.EntityPlayerMP;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.management.UserListBans;
 import net.minecraft.server.management.UserListBansEntry;
@@ -79,13 +80,11 @@ public class CommandTBan extends CommandBase {
 
         // target
         ForgePlayer player = PlayerLookup.exact(args[0]);
-        if (player == null) {
+        if (player == null && !ClusterSanctions.sharesMutes()) {
             throw new PlayerNotFoundException();
         }
 
-        // end date of ban
         long durationMs = TimeUtil.parseDuration(args[1]);
-        var end = durationMs < 0 ? null : new Date(System.currentTimeMillis() + durationMs);
 
         // reason of ban
         String reason = Joiner.on(" ")
@@ -95,22 +94,33 @@ public class CommandTBan extends CommandBase {
         if (reason.isEmpty()) {
             throw new WrongUsageException("Укажите причину бана");
         }
+        if (player == null) {
+            ClusterSanctions.withClusterProfile(sender, args[0], profile -> ban(sender, profile, durationMs, reason));
+        } else {
+            ban(sender, player.profile, durationMs, reason);
+        }
+    }
 
-        // ban execute
-        // a plain vanilla entry: /pardon, /banlist and their tab completion cast every entry to this class
-        UserListBansEntry tbe = new UserListBansEntry(
-            player.profile,
-            new Date(),
-            sender.getCommandSenderName(),
-            end,
-            reason);
+    private static void ban(ICommandSender sender, GameProfile profile, long durationMs, String reason) {
+        Date started = new Date();
+        Date end = durationMs < 0 ? null : new Date(started.getTime() + durationMs);
+        UserListBansEntry tbe = new UserListBansEntry(profile, started, sender.getCommandSenderName(), end, reason);
         MinecraftServer ms = MinecraftServer.getServer();
         ms.getConfigurationManager()
             .func_152608_h()
             .func_152687_a(tbe);
-        if (player.isOnline()) {
-            player.getPlayer().playerNetServerHandler.kickPlayerFromServer(reason);
+        for (Object online : ms.getConfigurationManager().playerEntityList) {
+            EntityPlayerMP player = (EntityPlayerMP) online;
+            if (profile.getId()
+                .equals(player.getUniqueID())) {
+                player.playerNetServerHandler.kickPlayerFromServer(
+                    "Вы забанены на сервере!\nПричина: " + reason
+                        + (end == null ? "" : "\nБан закончится " + TimeUtil.formatBanExpiry(end)));
+                break;
+            }
         }
+
+        if (ClusterSanctions.sharesMutes()) return;
 
         // ban msg
         ChatComponentText message = new ChatComponentText(
@@ -118,7 +128,7 @@ public class CommandTBan extends CommandBase {
                 + EnumChatFormatting.RESET
                 + " забанил "
                 + EnumChatFormatting.GOLD
-                + player.getName()
+                + profile.getName()
                 + EnumChatFormatting.RESET
                 + (durationMs < 0 ? " навсегда" : " на " + TimeUtil.formatDuration(durationMs))
                 + ": "

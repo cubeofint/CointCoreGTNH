@@ -4,6 +4,7 @@ import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.util.LinkedList;
+import java.util.List;
 import java.util.UUID;
 
 import net.minecraft.command.ICommandSender;
@@ -42,10 +43,13 @@ public class CointPlayer {
                 .getWorldDirectory();
             File pdir = new File(w, "playerdata");
             File dat = new File(pdir, uuid.toString() + ".dat");
+            if (!dat.isFile()) return null;
             try (FileInputStream stream = new FileInputStream(dat)) {
-                nbt = CompressedStreamTools.readCompressed(stream)
-                    .getCompoundTag(EntityPlayer.PERSISTED_NBT_TAG)
-                    .getCompoundTag(NBT_DATA);
+                NBTTagCompound root = CompressedStreamTools.readCompressed(stream);
+                NBTTagCompound persisted = root.getCompoundTag("ForgeData")
+                    .getCompoundTag(EntityPlayer.PERSISTED_NBT_TAG);
+                if (!persisted.hasKey(NBT_DATA)) persisted = root.getCompoundTag(EntityPlayer.PERSISTED_NBT_TAG);
+                nbt = persisted.getCompoundTag(NBT_DATA);
             }
         } catch (Exception e) {
             CointCore.LOG.warn("NBT {} read problem", uuid);
@@ -68,9 +72,11 @@ public class CointPlayer {
             try (FileInputStream fis = new FileInputStream(dat)) {
                 base = CompressedStreamTools.readCompressed(fis);
             }
-            base.getCompoundTag("ForgeData")
-                .getCompoundTag(EntityPlayer.PERSISTED_NBT_TAG)
-                .setTag(NBT_DATA, nbt);
+            NBTTagCompound forge = base.getCompoundTag("ForgeData");
+            NBTTagCompound persisted = forge.getCompoundTag(EntityPlayer.PERSISTED_NBT_TAG);
+            persisted.setTag(NBT_DATA, nbt);
+            forge.setTag(EntityPlayer.PERSISTED_NBT_TAG, persisted);
+            base.setTag("ForgeData", forge);
             try (FileOutputStream fos = new FileOutputStream(dat)) {
                 CompressedStreamTools.writeCompressed(base, fos);
             }
@@ -92,19 +98,7 @@ public class CointPlayer {
             if (nbt == null) throw new PlayerNotFoundException();
         }
 
-        warns = new LinkedList<>();
-        if (nbt.hasKey(NBT_WARN, Constants.NBT.TAG_LIST)) {
-            NBTTagList nbtWarns = nbt.getTagList(NBT_WARN, Constants.NBT.TAG_COMPOUND);
-            for (int i = 0; i < nbtWarns.tagCount(); i++) {
-                NBTTagCompound nbtWarn = nbtWarns.getCompoundTagAt(i);
-                Warn warn = new Warn();
-                warn.warner = nbtWarn.getString("warner");
-                warn.reason = nbtWarn.getString("reason");
-                warn.timestamp = nbtWarn.getString("timestamp");
-                warns.add(warn);
-            }
-        }
-
+        warns = readWarnings(nbt);
         if (nbt.hasKey(NBT_MUTE, Constants.NBT.TAG_COMPOUND)) {
             NBTTagCompound nbtMute = nbt.getCompoundTag(NBT_MUTE);
             mute = new Mute();
@@ -113,6 +107,33 @@ public class CointPlayer {
             mute.expiresAt = nbtMute.getLong("expiresAt");
             MuteHandler.muted.add(this);
         }
+    }
+
+    /** Read previously stored warnings without registering a new live mute or modifying player data. */
+    public static List<Warn> legacyWarnings(UUID uuid) {
+        ForgePlayer player = Universe.get()
+            .getPlayer(uuid);
+        if (player == null || !player.isOnline()) return readWarnings(getOfflineNBT(uuid));
+        NBTTagCompound data = NBTUtils.getPersistedData(player.getPlayer(), false);
+        return readWarnings(data == null ? null : data.getCompoundTag(NBT_DATA));
+    }
+
+    private static LinkedList<Warn> readWarnings(NBTTagCompound nbt) {
+        LinkedList<Warn> warnings = new LinkedList<>();
+        if (nbt == null) return warnings;
+        if (nbt.hasKey(NBT_WARN, Constants.NBT.TAG_LIST)) {
+            NBTTagList nbtWarns = nbt.getTagList(NBT_WARN, Constants.NBT.TAG_COMPOUND);
+            for (int i = 0; i < nbtWarns.tagCount(); i++) {
+                NBTTagCompound nbtWarn = nbtWarns.getCompoundTagAt(i);
+                Warn warn = new Warn();
+                warn.warner = nbtWarn.getString("warner");
+                warn.reason = nbtWarn.getString("reason");
+                warn.timestamp = nbtWarn.getString("timestamp");
+                warnings.add(warn);
+            }
+        }
+
+        return warnings;
     }
 
     private void save() {

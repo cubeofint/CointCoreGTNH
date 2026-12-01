@@ -36,13 +36,7 @@ final class ClusterTabNames {
             if (forgePlayer == null) {
                 return null;
             }
-            IChatComponent name = new net.minecraft.util.ChatComponentText(
-                coint.events.TabRankSorter.formattedName(player));
-            if (name == null || name.getUnformattedText()
-                .isEmpty()) {
-                return null;
-            }
-            return IChatComponent.Serializer.func_150696_a(name);
+            return coint.events.TabRankSorter.clusterDisplay(player);
         } catch (RuntimeException e) {
             return null;
         }

@@ -1,0 +1,272 @@
+package coint.cluster;
+
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+import java.util.Set;
+import java.util.UUID;
+import java.util.WeakHashMap;
+
+import net.minecraft.entity.player.EntityPlayerMP;
+import net.minecraft.item.ItemStack;
+import net.minecraft.nbt.CompressedStreamTools;
+import net.minecraft.nbt.NBTSizeTracker;
+import net.minecraft.nbt.NBTTagCompound;
+import net.minecraft.nbt.NBTTagList;
+import net.minecraft.network.NetworkManager;
+
+import com.github.bsideup.jabel.Desugar;
+import com.gtnewhorizon.gtnhlib.eventbus.EventBusSubscriber;
+
+import coint.CointCore;
+import coint.trade.TradeItems;
+import cpw.mods.fml.common.eventhandler.SubscribeEvent;
+import cpw.mods.fml.common.network.ByteBufUtils;
+import cpw.mods.fml.common.network.FMLNetworkEvent;
+import cpw.mods.fml.common.network.NetworkRegistry;
+import cpw.mods.fml.common.network.simpleimpl.IMessage;
+import cpw.mods.fml.common.network.simpleimpl.IMessageHandler;
+import cpw.mods.fml.common.network.simpleimpl.MessageContext;
+import cpw.mods.fml.common.network.simpleimpl.SimpleNetworkWrapper;
+import cpw.mods.fml.relauncher.Side;
+import io.netty.buffer.ByteBuf;
+
+@EventBusSubscriber
+public final class InventoryNetwork {
+
+    private static final String NAME = "cointinv";
+    static final int MAX_NODES = 64;
+    private static final int MAX_PREVIEW_BYTES = 20_000;
+    private static final int MAX_PREVIEW_NBT = 2 * 1024 * 1024;
+    private static final Set<NetworkManager> clients = Collections
+        .synchronizedSet(Collections.newSetFromMap(new WeakHashMap<>()));
+    private static SimpleNetworkWrapper channel;
+
+    private InventoryNetwork() {}
+
+    public static void init() {
+        if (channel != null) return;
+        channel = NetworkRegistry.INSTANCE.newSimpleChannel(NAME);
+        channel.registerMessage(Update.Handler.class, Update.class, 0, Side.CLIENT);
+        channel.registerMessage(Action.Handler.class, Action.class, 1, Side.SERVER);
+    }
+
+    @SubscribeEvent
+    public static void registration(FMLNetworkEvent.CustomPacketRegistrationEvent<?> event) {
+        if (event.side != Side.SERVER || !event.registrations.contains(NAME)) return;
+        if ("REGISTER".equals(event.operation)) clients.add(event.manager);
+        else clients.remove(event.manager);
+    }
+
+    static boolean supports(EntityPlayerMP player) {
+        NetworkManager connection = PollNetwork.connection(player);
+        return connection != null && connection.isChannelOpen() && clients.contains(connection);
+    }
+
+    static void send(EntityPlayerMP player, Update update) {
+        channel.sendTo(update, player);
+    }
+
+    public static void request(UUID view, int node, boolean ender) {
+        channel.sendToServer(new Action(view, node, ender, -1, -1, false));
+    }
+
+    public static void move(UUID view, int node, boolean ender, int from, int to, boolean half) {
+        channel.sendToServer(new Action(view, node, ender, from, to, half));
+    }
+
+    public static void close(UUID view) {
+        request(view, -1, false);
+    }
+
+    @Desugar
+    public record Node(String name, boolean online) {}
+
+    @Desugar
+    public record SlotPreview(ItemStack stack, boolean occupied) {}
+
+    @Desugar
+    public record Preview(SlotPreview[] slots, boolean online, boolean simplified) {}
+
+    static byte[] preview(PlayerInventoryAccess inventory) throws IOException {
+        byte[] full = encodePreview(inventory, false);
+        return full.length <= MAX_PREVIEW_BYTES ? full : encodePreview(inventory, true);
+    }
+
+    private static byte[] encodePreview(PlayerInventoryAccess inventory, boolean simplified) throws IOException {
+        NBTTagCompound snapshot = new NBTTagCompound();
+        snapshot.setBoolean("online", inventory.player != null);
+        snapshot.setBoolean("simplified", simplified);
+        NBTTagList slots = new NBTTagList();
+        for (PlayerInventoryAccess.SlotData slot : inventory.slots) {
+            NBTTagCompound tag = new NBTTagCompound();
+            if (!slot.valid()) tag.setBoolean("unknown", true);
+            else if (slot.stack() != null) {
+                ItemStack stack = slot.copyStack();
+                if (simplified) stack.setTagCompound(null);
+                stack.writeToNBT(tag);
+                tag.setInteger("quantity", stack.stackSize);
+                TradeItems.portable(tag);
+            }
+            slots.appendTag(tag);
+        }
+        snapshot.setTag("slots", slots);
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        CompressedStreamTools.writeCompressed(snapshot, out);
+        return out.toByteArray();
+    }
+
+    public static Preview readPreview(byte[] data, boolean ender) throws IOException {
+        if (data.length == 0) return null;
+        NBTTagCompound snapshot = CompressedStreamTools.func_152457_a(data, new NBTSizeTracker(MAX_PREVIEW_NBT));
+        NBTTagList entries = snapshot.getTagList("slots", 10);
+        SlotPreview[] slots = new SlotPreview[PlayerInventoryAccess.size(ender)];
+        if (entries.tagCount() != slots.length) throw new IOException("Unexpected inventory size");
+        for (int i = 0; i < slots.length; i++) {
+            NBTTagCompound tag = entries.getCompoundTagAt(i);
+            boolean item = tag.hasKey("quantity", 3);
+            ItemStack stack = item && tag.hasKey("in", 8) && TradeItems.localize(tag)
+                ? ItemStack.loadItemStackFromNBT(tag)
+                : null;
+            if (stack != null) stack.stackSize = tag.getInteger("quantity");
+            slots[i] = new SlotPreview(stack, item || tag.getBoolean("unknown"));
+        }
+        return new Preview(slots, snapshot.getBoolean("online"), snapshot.getBoolean("simplified"));
+    }
+
+    public static final class Update implements IMessage {
+
+        public UUID view;
+        public boolean open, busy, ender, ended;
+        public String target, message;
+        public int node;
+        public List<Node> nodes;
+        public byte[] slots;
+
+        public Update() {}
+
+        Update(UUID view, boolean open, boolean busy, boolean ender, String target, String message, int node,
+            List<Node> nodes, byte[] slots) {
+            this.view = view;
+            this.open = open;
+            this.busy = busy;
+            this.ender = ender;
+            this.target = target;
+            this.message = message;
+            this.node = node;
+            this.nodes = nodes;
+            this.slots = slots == null ? new byte[0] : slots;
+        }
+
+        @Override
+        public void toBytes(ByteBuf b) {
+            writeUuid(b, view);
+            b.writeBoolean(open)
+                .writeBoolean(busy)
+                .writeBoolean(ender)
+                .writeBoolean(ended)
+                .writeByte(node);
+            ByteBufUtils.writeUTF8String(b, target);
+            ByteBufUtils.writeUTF8String(b, message);
+            b.writeByte(nodes.size());
+            for (Node entry : nodes) {
+                ByteBufUtils.writeUTF8String(b, entry.name());
+                b.writeBoolean(entry.online());
+            }
+            b.writeShort(slots.length)
+                .writeBytes(slots);
+        }
+
+        @Override
+        public void fromBytes(ByteBuf b) {
+            view = readUuid(b);
+            open = b.readBoolean();
+            busy = b.readBoolean();
+            ender = b.readBoolean();
+            ended = b.readBoolean();
+            node = b.readUnsignedByte();
+            target = ByteBufUtils.readUTF8String(b);
+            message = ByteBufUtils.readUTF8String(b);
+            int count = b.readUnsignedByte();
+            if (count < 1 || count > MAX_NODES || node >= count) throw new IllegalArgumentException("Invalid nodes");
+            nodes = new ArrayList<>(count);
+            for (int i = 0; i < count; i++) nodes.add(new Node(ByteBufUtils.readUTF8String(b), b.readBoolean()));
+            int size = b.readUnsignedShort();
+            if (size > MAX_PREVIEW_BYTES || b.readableBytes() != size)
+                throw new IllegalArgumentException("Invalid inventory preview size");
+            slots = new byte[size];
+            b.readBytes(slots);
+        }
+
+        public static final class Handler implements IMessageHandler<Update, IMessage> {
+
+            @Override
+            public IMessage onMessage(Update message, MessageContext context) {
+                CointCore.proxy.receiveInventory(
+                    context.getClientHandler()
+                        .getNetworkManager(),
+                    message);
+                return null;
+            }
+        }
+    }
+
+    public static final class Action implements IMessage {
+
+        UUID view;
+        int node, from, to;
+        boolean ender, half;
+
+        public Action() {}
+
+        private Action(UUID view, int node, boolean ender, int from, int to, boolean half) {
+            this.view = view;
+            this.node = node;
+            this.ender = ender;
+            this.from = from;
+            this.to = to;
+            this.half = half;
+        }
+
+        @Override
+        public void toBytes(ByteBuf b) {
+            writeUuid(b, view);
+            b.writeByte(node)
+                .writeBoolean(ender)
+                .writeByte(from)
+                .writeByte(to)
+                .writeBoolean(half);
+        }
+
+        @Override
+        public void fromBytes(ByteBuf b) {
+            view = readUuid(b);
+            node = b.readByte();
+            ender = b.readBoolean();
+            from = b.readByte();
+            to = b.readByte();
+            half = b.readBoolean();
+        }
+
+        public static final class Handler implements IMessageHandler<Action, IMessage> {
+
+            @Override
+            public IMessage onMessage(Action message, MessageContext context) {
+                EntityPlayerMP player = context.getServerHandler().playerEntity;
+                ClusterInventories.receive(player, message);
+                return null;
+            }
+        }
+    }
+
+    private static void writeUuid(ByteBuf b, UUID uuid) {
+        b.writeLong(uuid.getMostSignificantBits())
+            .writeLong(uuid.getLeastSignificantBits());
+    }
+
+    private static UUID readUuid(ByteBuf b) {
+        return new UUID(b.readLong(), b.readLong());
+    }
+}

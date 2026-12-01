@@ -8,6 +8,9 @@ import java.sql.Statement;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Properties;
+import java.util.UUID;
+
+import com.mojang.authlib.GameProfile;
 
 /**
  * The shared database of the server network. Used from the cluster worker thread only: one connection, opened again
@@ -16,7 +19,7 @@ import java.util.Properties;
 final class ClusterDatabase {
 
     /** Bumped with every change of the tables; {@link #migrate} brings an older database up to it. */
-    private static final int SCHEMA_VERSION = 18;
+    private static final int SCHEMA_VERSION = 20;
     private static final int VALID_CHECK_SECONDS = 2;
 
     private final String url, username, password;
@@ -213,6 +216,11 @@ final class ClusterDatabase {
             }
             if (version < 17) TeamHistoryStore.createTables(s);
             if (version < 18) ClusterPollStore.createTables(s);
+            if (version < 19) {
+                SanctionStore.createNoticeTable(s);
+                ClusterWarnings.createTable(s);
+            }
+            if (version < 20) InventoryStore.createTable(s);
         }
         try (PreparedStatement p = c.prepareStatement(
             "INSERT INTO cluster_meta (meta_key, meta_value) VALUES ('schema_version', ?) "
@@ -410,7 +418,12 @@ final class ClusterDatabase {
 
     void publishChat(String nodeId, String kind, String sender, String senderFormatted, String text, String target,
         String senderEpoch) throws SQLException {
-        try (PreparedStatement p = connection().prepareStatement(
+        publishChat(connection(), nodeId, kind, sender, senderFormatted, text, target, senderEpoch);
+    }
+
+    static void publishChat(Connection connection, String nodeId, String kind, String sender, String senderFormatted,
+        String text, String target, String senderEpoch) throws SQLException {
+        try (PreparedStatement p = connection.prepareStatement(
             "INSERT INTO cluster_chat (node_id, kind, sender, sender_formatted, text, target, sender_epoch) "
                 + "VALUES (?, ?, ?, ?, ?, ?, ?)")) {
             p.setString(1, nodeId);
@@ -421,6 +434,53 @@ final class ClusterDatabase {
             p.setString(6, target == null ? null : clip(target, 32));
             p.setString(7, senderEpoch == null ? null : clip(senderEpoch, 128));
             p.executeUpdate();
+        }
+    }
+
+    GameProfile knownProfile(String key) throws SQLException {
+        boolean byId;
+        try {
+            byId = UUID.fromString(key)
+                .toString()
+                .equalsIgnoreCase(key);
+        } catch (IllegalArgumentException notUuid) {
+            byId = false;
+        }
+        try (PreparedStatement p = connection().prepareStatement(
+            "SELECT uuid, name FROM cluster_seen WHERE " + (byId ? "uuid = ?" : "name = ?") + " LIMIT 2")) {
+            p.setString(1, key);
+            try (ResultSet r = p.executeQuery()) {
+                if (!r.next()) return null;
+                GameProfile profile = new GameProfile(UUID.fromString(r.getString(1)), r.getString(2));
+                String found = byId ? profile.getId()
+                    .toString() : profile.getName();
+                return !key.equalsIgnoreCase(found) || r.next() ? null : profile;
+            }
+        }
+    }
+
+    interface Transaction<T> {
+
+        T run(Connection connection) throws SQLException;
+    }
+
+    <T> T transaction(Transaction<T> action) throws SQLException {
+        Connection c = connection();
+        c.setAutoCommit(false);
+        try {
+            T value = action.run(c);
+            c.commit();
+            return value;
+        } catch (SQLException | RuntimeException | Error failure) {
+            try {
+                c.rollback();
+            } catch (SQLException rollback) {
+                failure.addSuppressed(rollback);
+                close();
+            }
+            throw failure;
+        } finally {
+            if (!c.isClosed()) c.setAutoCommit(true);
         }
     }
 

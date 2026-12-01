@@ -1,6 +1,5 @@
 package coint.commands;
 
-import java.time.Instant;
 import java.time.ZonedDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.Arrays;
@@ -16,6 +15,8 @@ import net.minecraft.util.EnumChatFormatting;
 
 import com.google.common.base.Joiner;
 
+import coint.cluster.ClusterSanctions;
+import coint.cluster.ClusterWarnings;
 import coint.player.CointPlayer;
 import coint.player.Warn;
 import coint.util.TimeUtil;
@@ -67,24 +68,45 @@ public class CommandWarn extends CommandBase {
 
     @Override
     public void processCommand(ICommandSender sender, String[] args) {
-        if (args.length < 2) {
-            throw new WrongUsageException(getCommandUsage(sender));
+        if (args.length < 2) throw new WrongUsageException(getCommandUsage(sender));
+        String sub = args[0].toLowerCase(java.util.Locale.ROOT);
+        String input = args[1];
+        int index = -1;
+        String reason = "";
+        switch (sub) {
+            case "add":
+                if (args.length < 3) throw new WrongUsageException(getCommandUsage(sender));
+                reason = Joiner.on(" ")
+                    .join(Arrays.copyOfRange(args, 2, args.length))
+                    .replaceAll("^['\"]|['\"]$", "");
+                break;
+            case "remove":
+                if (args.length < 3) throw new WrongUsageException(getCommandUsage(sender));
+                index = parseIntBounded(sender, args[2], 1, Integer.MAX_VALUE) - 1;
+                break;
+            case "get":
+            case "clear":
+                break;
+            default:
+                throw new WrongUsageException(getCommandUsage(sender));
         }
 
-        String sub = args[0].toLowerCase();
-        String playerName = args[1].toLowerCase();
-        CointPlayer player = CointPlayer.get(playerName);
+        if (ClusterSanctions.sharesMutes()) {
+            int requestedIndex = index;
+            ClusterWarnings.command(
+                sender,
+                input,
+                sub,
+                index,
+                reason,
+                (name, warnings) -> reply(sender, name, sub, requestedIndex, warnings));
+            return;
+        }
 
+        CointPlayer player = CointPlayer.get(input);
+        String playerName = player.getName();
         switch (sub) {
             case "add": {
-                if (args.length < 3) {
-                    throw new WrongUsageException(getCommandUsage(sender));
-                }
-
-                String reason = Joiner.on(" ")
-                    .join(Arrays.copyOfRange(args, 2, args.length));
-                reason = reason.replaceAll("^['\"]|['\"]$", "");
-
                 player.warn(sender, reason);
 
                 if (player.isOnline()) {
@@ -116,60 +138,48 @@ public class CommandWarn extends CommandBase {
                     .getConfigurationManager()
                     .sendChatMsg(message);
 
-                sender.addChatMessage(new ChatComponentText("Add warn for " + playerName));
                 break;
             }
-            case "get": {
-                List<Warn> warns = player.getWarns();
-
-                if (warns == null) {
-                    warns = new java.util.ArrayList<>();
+            case "remove":
+                if (index >= player.getWarns()
+                    .size()) {
+                    sender.addChatMessage(new ChatComponentText("§cВарн с таким номером отсутствует."));
+                    return;
                 }
+                player.unwarn(index);
+                break;
+            case "clear":
+                player.unwarn(-1);
+                break;
+            default:
+                break;
+        }
+        reply(sender, playerName, sub, index, player.getWarns());
+    }
 
-                sender.addChatMessage(new ChatComponentText(playerName + ": " + warns.size() + " warn(s)"));
-
-                int i = 1;
-                for (Warn warn : warns) {
-                    Instant when = Instant.parse(warn.timestamp);
-                    ZonedDateTime zdt = when.atZone(TimeUtil.getZone());
-                    DateTimeFormatter formatter = DateTimeFormatter.ofPattern("dd-MM-yyyy");
+    private static void reply(ICommandSender sender, String name, String action, int index, List<Warn> warnings) {
+        switch (action) {
+            case "add":
+                sender.addChatMessage(new ChatComponentText("Предупреждение выдано игроку " + name));
+                break;
+            case "remove":
+                sender.addChatMessage(new ChatComponentText("Варн №" + (index + 1) + " снят с игрока " + name));
+                break;
+            case "clear":
+                sender.addChatMessage(new ChatComponentText("Предупреждения игрока " + name + " сняты"));
+                break;
+            default:
+                sender.addChatMessage(new ChatComponentText(name + ": " + warnings.size() + " warn(s)"));
+                DateTimeFormatter formatter = DateTimeFormatter.ofPattern("dd-MM-yyyy");
+                for (int i = 0; i < warnings.size(); i++) {
+                    Warn warn = warnings.get(i);
+                    ZonedDateTime date = ClusterWarnings.time(warn)
+                        .atZone(TimeUtil.getZone());
                     sender.addChatMessage(
                         new ChatComponentText(
-                            i + ". "
-                                + warn.warner
-                                + EnumChatFormatting.GREEN
-                                + ":"
-                                + EnumChatFormatting.RESET
-                                + zdt.format(formatter)
-                                + " - "
-                                + EnumChatFormatting.YELLOW
-                                + warn.reason));
-                    i++;
+                            (i + 1) + ". " + warn.warner + " §a:§r" + date.format(formatter) + " - §e" + warn.reason));
                 }
                 break;
-            }
-            case "remove": {
-                if (args.length < 3) {
-                    throw new WrongUsageException(getCommandUsage(sender));
-                }
-                int i = parseInt(sender, args[2]) - 1;
-                if (i < 0 || i > player.getWarns()
-                    .size()) throw new IllegalArgumentException("Wrong warn index");
-
-                player.unwarn(i);
-
-                sender.addChatMessage(new ChatComponentText("Варн №" + (i + 1) + " снят с игрока " + playerName));
-                break;
-            }
-            case "clear": {
-                player.unwarn(-1);
-
-                sender.addChatMessage(new ChatComponentText(playerName + "'s warns cleared"));
-                break;
-            }
-            default: {
-                throw new WrongUsageException(getCommandUsage(sender));
-            }
         }
     }
 }
