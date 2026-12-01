@@ -10,6 +10,7 @@ import java.util.UUID;
 import java.util.WeakHashMap;
 
 import net.minecraft.entity.player.EntityPlayerMP;
+import net.minecraft.inventory.Slot;
 import net.minecraft.item.ItemStack;
 import net.minecraft.nbt.CompressedStreamTools;
 import net.minecraft.nbt.NBTSizeTracker;
@@ -36,7 +37,9 @@ import io.netty.buffer.ByteBuf;
 @EventBusSubscriber
 public final class InventoryNetwork {
 
-    private static final String NAME = "cointinv";
+    private static final String NAME = "cointinv2";
+    static final int CLOSE = -1;
+    static final int NATIVE = -2;
     static final int MAX_NODES = 64;
     private static final int MAX_PREVIEW_BYTES = 20_000;
     private static final int MAX_PREVIEW_NBT = 2 * 1024 * 1024;
@@ -69,23 +72,27 @@ public final class InventoryNetwork {
         channel.sendTo(update, player);
     }
 
-    public static void request(UUID view, int node, boolean ender) {
-        channel.sendToServer(new Action(view, node, ender, -1, -1, false));
+    public static void request(UUID view, int node, InventorySection section) {
+        channel.sendToServer(new Action(view, node, section, -1, -1, false));
     }
 
-    public static void move(UUID view, int node, boolean ender, int from, int to, boolean half) {
-        channel.sendToServer(new Action(view, node, ender, from, to, half));
+    public static void move(UUID view, int node, InventorySection section, int from, int to, boolean half) {
+        channel.sendToServer(new Action(view, node, section, from, to, half));
     }
 
     public static void close(UUID view) {
-        request(view, -1, false);
+        request(view, CLOSE, InventorySection.MAIN);
+    }
+
+    public static void nativeView(UUID view) {
+        request(view, NATIVE, InventorySection.MAIN);
     }
 
     @Desugar
     public record Node(String name, boolean online) {}
 
     @Desugar
-    public record SlotPreview(ItemStack stack, boolean occupied) {}
+    public record SlotPreview(ItemStack stack, boolean occupied, boolean available, int x, int y) {}
 
     @Desugar
     public record Preview(SlotPreview[] slots, boolean online, boolean simplified) {}
@@ -100,8 +107,15 @@ public final class InventoryNetwork {
         snapshot.setBoolean("online", inventory.player != null);
         snapshot.setBoolean("simplified", simplified);
         NBTTagList slots = new NBTTagList();
-        for (PlayerInventoryAccess.SlotData slot : inventory.slots) {
+        for (int i = 0; i < inventory.slots.length; i++) {
+            PlayerInventoryAccess.SlotData slot = inventory.slots[i];
             NBTTagCompound tag = new NBTTagCompound();
+            Slot layout = inventory.moddedSlot(i);
+            if (layout != null) {
+                tag.setInteger("x", layout.xDisplayPosition);
+                tag.setInteger("y", layout.yDisplayPosition);
+            }
+            if (!inventory.slotAvailable(i)) tag.setBoolean("hidden", true);
             if (!slot.valid()) tag.setBoolean("unknown", true);
             else if (slot.stack() != null) {
                 ItemStack stack = slot.copyStack();
@@ -118,12 +132,16 @@ public final class InventoryNetwork {
         return out.toByteArray();
     }
 
-    public static Preview readPreview(byte[] data, boolean ender) throws IOException {
+    public static Preview readPreview(byte[] data, InventorySection section) throws IOException {
         if (data.length == 0) return null;
         NBTTagCompound snapshot = CompressedStreamTools.func_152457_a(data, new NBTSizeTracker(MAX_PREVIEW_NBT));
         NBTTagList entries = snapshot.getTagList("slots", 10);
-        SlotPreview[] slots = new SlotPreview[PlayerInventoryAccess.size(ender)];
-        if (entries.tagCount() != slots.length) throw new IOException("Unexpected inventory size");
+        int size = entries.tagCount();
+        if (size < 1 || size > PlayerInventoryAccess.MAX_SLOTS
+            || section == InventorySection.MAIN && size != PlayerInventoryAccess.MAIN_SLOTS
+            || section == InventorySection.ENDER && size != PlayerInventoryAccess.ENDER_SLOTS)
+            throw new IOException("Unexpected inventory size");
+        SlotPreview[] slots = new SlotPreview[size];
         for (int i = 0; i < slots.length; i++) {
             NBTTagCompound tag = entries.getCompoundTagAt(i);
             boolean item = tag.hasKey("quantity", 3);
@@ -131,7 +149,12 @@ public final class InventoryNetwork {
                 ? ItemStack.loadItemStackFromNBT(tag)
                 : null;
             if (stack != null) stack.stackSize = tag.getInteger("quantity");
-            slots[i] = new SlotPreview(stack, item || tag.getBoolean("unknown"));
+            slots[i] = new SlotPreview(
+                stack,
+                item || tag.getBoolean("unknown"),
+                !tag.getBoolean("hidden"),
+                tag.getInteger("x"),
+                tag.getInteger("y"));
         }
         return new Preview(slots, snapshot.getBoolean("online"), snapshot.getBoolean("simplified"));
     }
@@ -139,7 +162,8 @@ public final class InventoryNetwork {
     public static final class Update implements IMessage {
 
         public UUID view;
-        public boolean open, busy, ender, ended;
+        public boolean open, busy, ended;
+        public InventorySection section;
         public String target, message;
         public int node;
         public List<Node> nodes;
@@ -147,12 +171,12 @@ public final class InventoryNetwork {
 
         public Update() {}
 
-        Update(UUID view, boolean open, boolean busy, boolean ender, String target, String message, int node,
+        Update(UUID view, boolean open, boolean busy, InventorySection section, String target, String message, int node,
             List<Node> nodes, byte[] slots) {
             this.view = view;
             this.open = open;
             this.busy = busy;
-            this.ender = ender;
+            this.section = section;
             this.target = target;
             this.message = message;
             this.node = node;
@@ -165,7 +189,7 @@ public final class InventoryNetwork {
             writeUuid(b, view);
             b.writeBoolean(open)
                 .writeBoolean(busy)
-                .writeBoolean(ender)
+                .writeByte(section.id)
                 .writeBoolean(ended)
                 .writeByte(node);
             ByteBufUtils.writeUTF8String(b, target);
@@ -184,7 +208,7 @@ public final class InventoryNetwork {
             view = readUuid(b);
             open = b.readBoolean();
             busy = b.readBoolean();
-            ender = b.readBoolean();
+            section = InventorySection.byId(b.readUnsignedByte());
             ended = b.readBoolean();
             node = b.readUnsignedByte();
             target = ByteBufUtils.readUTF8String(b);
@@ -217,14 +241,15 @@ public final class InventoryNetwork {
 
         UUID view;
         int node, from, to;
-        boolean ender, half;
+        InventorySection section;
+        boolean half;
 
         public Action() {}
 
-        private Action(UUID view, int node, boolean ender, int from, int to, boolean half) {
+        private Action(UUID view, int node, InventorySection section, int from, int to, boolean half) {
             this.view = view;
             this.node = node;
-            this.ender = ender;
+            this.section = section;
             this.from = from;
             this.to = to;
             this.half = half;
@@ -234,7 +259,7 @@ public final class InventoryNetwork {
         public void toBytes(ByteBuf b) {
             writeUuid(b, view);
             b.writeByte(node)
-                .writeBoolean(ender)
+                .writeByte(section.id)
                 .writeByte(from)
                 .writeByte(to)
                 .writeBoolean(half);
@@ -244,7 +269,7 @@ public final class InventoryNetwork {
         public void fromBytes(ByteBuf b) {
             view = readUuid(b);
             node = b.readByte();
-            ender = b.readBoolean();
+            section = InventorySection.byId(b.readUnsignedByte());
             from = b.readByte();
             to = b.readByte();
             half = b.readBoolean();

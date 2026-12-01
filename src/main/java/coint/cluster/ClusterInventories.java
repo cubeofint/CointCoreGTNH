@@ -10,6 +10,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
+import net.minecraft.command.CommandException;
 import net.minecraft.command.ICommand;
 import net.minecraft.entity.player.EntityPlayerMP;
 import net.minecraft.util.ChatComponentText;
@@ -100,25 +101,48 @@ public final class ClusterInventories {
                 expire(view);
                 return;
             }
-            if (action.node == -1) {
+            if (action.node == InventoryNetwork.CLOSE) {
                 remove(view);
                 return;
             }
-            if (view.opened && view.request == null && action.node >= 0 && action.node < view.nodes.size()) {
+            if (!view.opened || view.request != null) return;
+            if (action.node == InventoryNetwork.NATIVE && view.node == 0) {
+                openNative(view);
+            } else if (action.node >= 0 && action.node < view.nodes.size()) {
                 submit(view, action);
             }
         });
+    }
+
+    private static void openNative(View view) {
+        String blocked = PlayerInventoryAccess.writeBlock(view.target.getId());
+        if (blocked != null) {
+            send(view, false, false, blocked, null);
+            return;
+        }
+        try {
+            view.permission.processCommand(
+                view.actor,
+                new String[] { view.target.getId()
+                    .toString(), "local" });
+            remove(view);
+        } catch (CommandException e) {
+            send(view, false, false, "Штатное окно недоступно для этого игрока на текущей ноде.", null);
+        } catch (RuntimeException | LinkageError e) {
+            CointCore.LOG.warn("[InvView] Failed to open the local inventory of {}", view.target.getId(), e);
+            send(view, false, false, "Не удалось открыть штатное окно ServerUtilities.", null);
+        }
     }
 
     private static void submit(View view, InventoryNetwork.Action action) {
         InventoryStore.Edit edit = null;
         if (action.from == -1 && action.to == -1) {
             view.node = action.node;
-            view.ender = action.ender;
+            view.section = action.section;
         } else {
-            if (view.node != action.node || view.ender != action.ender
+            if (view.node != action.node || view.section != action.section
                 || view.revision == null
-                || !validSlots(view.ender, action.from, action.to)) {
+                || !validSlots(action.from, action.to)) {
                 send(view, false, false, "Обновите инвентарь перед изменением.", null);
                 return;
             }
@@ -143,7 +167,8 @@ public final class ClusterInventories {
             view.id,
             view.actor.getUniqueID(),
             view.target.getId(),
-            view.ender,
+            view.target.getName(),
+            view.section,
             edit);
         view.request = request.id();
         pending.put(request.id(), view);
@@ -183,8 +208,9 @@ public final class ClusterInventories {
         if (System.nanoTime() >= incoming.deadline())
             return failure(request.id(), "Срок запроса истёк. Обновите инвентарь.");
         try {
-            PlayerInventoryAccess inventory = PlayerInventoryAccess.read(request.target(), request.ender());
-            if (inventory == null) return failure(request.id(), "У игрока здесь ещё нет сохранённого инвентаря.");
+            PlayerInventoryAccess inventory = PlayerInventoryAccess
+                .read(request.target(), request.targetName(), request.section());
+            if (inventory == null) return failure(request.id(), "На этой ноде раздел недоступен для игрока.");
             String message = request.edit() == null ? "" : edit(incoming, inventory);
             byte[] slots = InventoryNetwork.preview(inventory);
             UUID revision = UUID.randomUUID();
@@ -193,12 +219,12 @@ public final class ClusterInventories {
                 new OwnerView(
                     request.actor(),
                     request.target(),
-                    request.ender(),
+                    request.section(),
                     revision,
                     inventory.snapshot(),
                     System.currentTimeMillis()));
             return new InventoryStore.Reply(request.id(), revision, slots, message);
-        } catch (IOException | RuntimeException e) {
+        } catch (IOException | RuntimeException | LinkageError e) {
             CointCore.LOG.warn("[InvView] Failed to read or edit {} on {}", request.target(), request.destination(), e);
             return failure(request.id(), "Не удалось прочитать или сохранить инвентарь. Обновите окно.");
         }
@@ -209,7 +235,9 @@ public final class ClusterInventories {
         InventoryStore.Edit edit = request.edit();
         OwnerView previous = previews.get(request.view());
         if (previous == null || !previous.matches(request)
-            || !validSlots(request.ender(), edit.from(), edit.to())
+            || !validSlots(edit.from(), edit.to())
+            || !inventory.slotAvailable(edit.from())
+            || !inventory.slotAvailable(edit.to())
             || !inventory.current(previous.snapshot(), edit.from(), edit.to()))
             return "Содержимое слотов изменилось. Повторите действие по свежим данным.";
         String blocked = PlayerInventoryAccess.writeBlock(request.target());
@@ -218,9 +246,11 @@ public final class ClusterInventories {
         return inventory.move(edit.from(), edit.to(), edit.half());
     }
 
-    private static boolean validSlots(boolean ender, int from, int to) {
-        int size = PlayerInventoryAccess.size(ender);
-        return from != to && from >= 0 && to >= 0 && from < size && to < size;
+    private static boolean validSlots(int from, int to) {
+        return from != to && from >= 0
+            && to >= 0
+            && from < PlayerInventoryAccess.MAX_SLOTS
+            && to < PlayerInventoryAccess.MAX_SLOTS;
     }
 
     private static InventoryStore.Reply failure(UUID id, String message) {
@@ -243,7 +273,7 @@ public final class ClusterInventories {
                 view.id,
                 open,
                 busy,
-                view.ender,
+                view.section,
                 view.target.getName(),
                 message,
                 view.node,
@@ -259,8 +289,11 @@ public final class ClusterInventories {
                 expire(view);
             } else if (now - view.touched > REPLY_TIMEOUT_MS) {
                 if (!view.opened) failOpen(view, "Список серверов не получен. Повторите /inv view.");
-                else if (view.request != null)
-                    reply(failure(view.request, "Сервер не ответил. Нажмите «Обновить», чтобы проверить результат."));
+                else if (view.request != null) reply(
+                    failure(
+                        view.request,
+                        view.section.modded() ? "Сервер не ответил. Проверьте версию CointCore на выбранной ноде."
+                            : "Сервер не ответил. Нажмите «Обновить», чтобы проверить результат."));
             }
         }
         previews.values()
@@ -273,7 +306,7 @@ public final class ClusterInventories {
                 view.id,
                 false,
                 false,
-                view.ender,
+                view.section,
                 view.target.getName(),
                 "Просмотр завершён. Откройте /inv view снова.",
                 view.node,
@@ -320,12 +353,12 @@ public final class ClusterInventories {
     private record OpenResult(GameProfile target, List<ClusterDatabase.NodeRow> nodes) {}
 
     @Desugar
-    private record OwnerView(UUID actor, UUID target, boolean ender, UUID revision,
+    private record OwnerView(UUID actor, UUID target, InventorySection section, UUID revision,
         PlayerInventoryAccess.Snapshot snapshot, long touched) {
 
         boolean matches(InventoryStore.Request request) {
             return actor.equals(request.actor()) && target.equals(request.target())
-                && ender == request.ender()
+                && section == request.section()
                 && revision.equals(
                     request.edit()
                         .revision());
@@ -344,7 +377,8 @@ public final class ClusterInventories {
         long touched = System.currentTimeMillis();
         UUID revision, request;
         int node;
-        boolean ender, opened;
+        InventorySection section = InventorySection.MAIN;
+        boolean opened;
 
         View(EntityPlayerMP actor, ICommand permission) {
             this.actor = actor;

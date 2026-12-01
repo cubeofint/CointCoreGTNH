@@ -16,6 +16,9 @@ import com.github.bsideup.jabel.Desugar;
 final class InventoryStore {
 
     static final int TIMEOUT_SECONDS = 12;
+    private static final int WAITING = 0;
+    // Older builds only claim state 0 and would otherwise read a modded section as the main inventory.
+    private static final int WAITING_MODDED = 3;
 
     private InventoryStore() {}
 
@@ -23,7 +26,8 @@ final class InventoryStore {
     record Edit(UUID revision, int from, int to, boolean half) {}
 
     @Desugar
-    record Request(UUID id, String destination, UUID view, UUID actor, UUID target, boolean ender, Edit edit) {}
+    record Request(UUID id, String destination, UUID view, UUID actor, UUID target, String targetName,
+        InventorySection section, Edit edit) {}
 
     @Desugar
     record Incoming(Request request, long deadline) {}
@@ -47,12 +51,22 @@ final class InventoryStore {
                 + ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4");
     }
 
+    static void addSections(Statement s) throws SQLException {
+        try {
+            s.executeUpdate(
+                "ALTER TABLE cluster_inventory_requests ADD COLUMN section TINYINT NULL, "
+                    + "ADD COLUMN target_name VARCHAR(32) NULL");
+        } catch (SQLException e) {
+            if (e.getErrorCode() != 1060) throw e; // Another node updated the shared schema first.
+        }
+    }
+
     static void enqueue(ClusterDatabase db, String origin, Request request) throws SQLException {
         try (PreparedStatement p = db.connection()
             .prepareStatement(
                 "INSERT INTO cluster_inventory_requests "
-                    + "(id, origin, destination, view_id, actor, target, ender, revision, slot_from, slot_to, half) "
-                    + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")) {
+                    + "(id, origin, destination, view_id, actor, target, ender, revision, slot_from, slot_to, half, "
+                    + "section, state, target_name) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")) {
             Edit edit = request.edit();
             p.setString(
                 1,
@@ -72,7 +86,7 @@ final class InventoryStore {
                 6,
                 request.target()
                     .toString());
-            p.setBoolean(7, request.ender());
+            p.setBoolean(7, request.section() == InventorySection.ENDER);
             p.setString(
                 8,
                 edit == null ? null
@@ -81,6 +95,12 @@ final class InventoryStore {
             p.setInt(9, edit == null ? -1 : edit.from());
             p.setInt(10, edit == null ? -1 : edit.to());
             p.setBoolean(11, edit != null && edit.half());
+            p.setInt(12, request.section().id);
+            p.setInt(
+                13,
+                request.section()
+                    .modded() ? WAITING_MODDED : WAITING);
+            p.setString(14, request.targetName());
             p.executeUpdate();
         }
     }
@@ -90,11 +110,11 @@ final class InventoryStore {
         List<Incoming> pending = new ArrayList<>();
         long polledAt = System.nanoTime();
         try (PreparedStatement p = c.prepareStatement(
-            "SELECT id, view_id, actor, target, ender, revision, slot_from, slot_to, half, "
+            "SELECT id, view_id, actor, target, ender, revision, slot_from, slot_to, half, section, target_name, "
                 + "TIMESTAMPDIFF(MICROSECOND, NOW(3), created_at + INTERVAL "
                 + TIMEOUT_SECONDS
                 + " SECOND) "
-                + "FROM cluster_inventory_requests WHERE destination = ? AND state = 0 "
+                + "FROM cluster_inventory_requests WHERE destination = ? AND state IN (0, 3) "
                 + "AND created_at > NOW(3) - INTERVAL "
                 + TIMEOUT_SECONDS
                 + " SECOND ORDER BY created_at LIMIT 8")) {
@@ -103,15 +123,20 @@ final class InventoryStore {
                 while (r.next()) {
                     UUID revision = uuid(r, 6);
                     Edit edit = revision == null ? null : new Edit(revision, r.getInt(7), r.getInt(8), r.getBoolean(9));
+                    int sectionId = r.getInt(10);
+                    InventorySection section = r.wasNull()
+                        ? (r.getBoolean(5) ? InventorySection.ENDER : InventorySection.MAIN)
+                        : InventorySection.byId(sectionId);
                     Request request = new Request(
                         uuid(r, 1),
                         node,
                         uuid(r, 2),
                         uuid(r, 3),
                         uuid(r, 4),
-                        r.getBoolean(5),
+                        r.getString(11),
+                        section,
                         edit);
-                    pending.add(new Incoming(request, polledAt + TimeUnit.MICROSECONDS.toNanos(r.getLong(10))));
+                    pending.add(new Incoming(request, polledAt + TimeUnit.MICROSECONDS.toNanos(r.getLong(12))));
                 }
             }
         }
@@ -143,7 +168,7 @@ final class InventoryStore {
         List<Incoming> claimed = new ArrayList<>();
         if (!pending.isEmpty()) {
             try (PreparedStatement p = c.prepareStatement(
-                "UPDATE cluster_inventory_requests SET state = 1 WHERE id = ? AND state = 0 "
+                "UPDATE cluster_inventory_requests SET state = 1 WHERE id = ? AND state IN (0, 3) "
                     + "AND created_at > NOW(3) - INTERVAL "
                     + TIMEOUT_SECONDS
                     + " SECOND")) {
