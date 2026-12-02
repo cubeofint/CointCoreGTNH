@@ -150,6 +150,14 @@ public final class GuestGuard {
             new ChatComponentText("§cВ гостях эта команда недоступна. Можно: §f" + String.join(", ", allowedList())));
     }
 
+    public static boolean canUseCommand(EntityPlayerMP player, String name) {
+        if (!ClusterHomes.isGuest(player)) return true;
+        Object command = player.mcServer.getCommandManager()
+            .getCommands()
+            .get(name);
+        return command instanceof ICommand registered && allowed(registered);
+    }
+
     private static boolean allowed(ICommand command) {
         String[] list = CointConfig.cluster.guestCommands;
         if (list == null) {
