@@ -1,6 +1,11 @@
 package coint.client;
 
 import java.io.IOException;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
 
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiButton;
@@ -13,29 +18,32 @@ import org.lwjgl.input.Mouse;
 import org.lwjgl.opengl.GL11;
 
 import coint.cluster.InventoryNetwork;
+import coint.cluster.InventoryNetwork.OwnUpdate;
+import coint.cluster.InventoryNetwork.SlotPreview;
 import coint.cluster.InventorySection;
 
 public final class GuiClusterInventory extends GuiScreen {
 
     private static final int TABS_PER_PAGE = 3;
-    private static final int SLOT = 18;
-    private static final int PANEL_HEIGHT = 228;
-    private static final int GRID_TOP = 100, GRID_BOTTOM = 199;
-    private static final int SECTION_BUTTON = 100, REFRESH = 105, PREVIOUS = 106, NEXT = 107, NATIVE = 108;
+    private static final int PANEL_HEIGHT = 234;
+    private static final int GRID_HEIGHT = 99;
+    private static final int SECTION_BUTTON = 100, OWN_SECTION_BUTTON = 120;
+    private static final int REFRESH = 200, PREVIOUS = 201, NEXT = 202, NATIVE = 203;
+    private static final String[] TAB_LABELS = { "Вещи", "Эндер", "Baubles", "GC", "TiC", "Личн.", "AB" };
 
     private final NetworkManager connection;
+    private final Pane target = new Pane(0);
+    private final Pane own = new Pane(InventoryNetwork.OWN_SLOTS);
+    private final Map<Integer, String> buttonHints = new HashMap<>();
     private InventoryNetwork.Update update;
-    private InventoryNetwork.Preview preview;
-    private String message;
+    private UUID ownRevision;
+    private String message = "";
     private int page, selected = -1;
     private boolean waiting;
-    private int x, y, panelWidth, gridX;
-    private int layoutLeft, layoutTop, layoutWidth, layoutHeight, scroll;
-    private GuiButton nativeButton;
+    private int x, y, panelWidth;
 
     private GuiClusterInventory(NetworkManager connection, InventoryNetwork.Update update) {
         this.connection = connection;
-        this.update = update;
         page = update.node / TABS_PER_PAGE;
         apply(update);
     }
@@ -43,18 +51,36 @@ public final class GuiClusterInventory extends GuiScreen {
     public static void receive(NetworkManager connection, InventoryNetwork.Update update) {
         Minecraft mc = Minecraft.getMinecraft();
         mc.func_152344_a(() -> {
-            if (mc.thePlayer == null || mc.getNetHandler() == null
-                || !connection.isChannelOpen()
-                || mc.getNetHandler()
-                    .getNetworkManager() != connection)
-                return;
+            if (!connected(mc, connection)) return;
             if (update.open) mc.displayGuiScreen(new GuiClusterInventory(connection, update));
-            else if (mc.currentScreen instanceof GuiClusterInventory screen && screen.connection == connection
-                && screen.update.view.equals(update.view)) {
+            else if (mc.currentScreen instanceof GuiClusterInventory screen
+                && screen.matches(connection, update.view)) {
                     screen.apply(update);
                     screen.initGui();
                 }
         });
+    }
+
+    public static void receiveOwn(NetworkManager connection, OwnUpdate update) {
+        Minecraft mc = Minecraft.getMinecraft();
+        mc.func_152344_a(() -> {
+            if (connected(mc, connection) && mc.currentScreen instanceof GuiClusterInventory screen
+                && screen.matches(connection, update.view)) {
+                screen.applyOwn(update);
+                screen.initGui();
+            }
+        });
+    }
+
+    private static boolean connected(Minecraft mc, NetworkManager manager) {
+        return mc.thePlayer != null && mc.getNetHandler() != null
+            && manager.isChannelOpen()
+            && mc.getNetHandler()
+                .getNetworkManager() == manager;
+    }
+
+    private boolean matches(NetworkManager manager, UUID view) {
+        return connection == manager && update.view.equals(view) && !update.ended;
     }
 
     private void apply(InventoryNetwork.Update next) {
@@ -63,77 +89,91 @@ public final class GuiClusterInventory extends GuiScreen {
         selected = -1;
         message = next.message;
         try {
-            preview = InventoryNetwork.readPreview(next.slots, next.section);
-            layoutSlots();
+            target.apply(next.section, next.slots);
         } catch (IOException | RuntimeException e) {
-            preview = null;
+            target.preview = null;
             message = "Инвентарь не отобразился. Нажмите «Обновить».";
         }
     }
 
-    private void layoutSlots() {
-        scroll = 0;
-        if (preview == null || !update.section.modded()) return;
-        int right = 0, bottom = 0;
-        layoutLeft = layoutTop = Integer.MAX_VALUE;
-        for (InventoryNetwork.SlotPreview slot : preview.slots()) {
-            if (!slot.available()) continue;
-            layoutLeft = Math.min(layoutLeft, slot.x());
-            layoutTop = Math.min(layoutTop, slot.y());
-            right = Math.max(right, slot.x() + SLOT);
-            bottom = Math.max(bottom, slot.y() + SLOT);
+    private void applyOwn(OwnUpdate next) {
+        ownRevision = next.revision;
+        if (!next.message.isEmpty() || waiting) message = next.message;
+        selected = -1;
+        waiting = false;
+        try {
+            own.apply(next.section, next.slots);
+        } catch (IOException | RuntimeException e) {
+            own.preview = null;
+            message = "Ваш инвентарь не отобразился. Нажмите «Обновить».";
         }
-        layoutWidth = Math.max(0, right - layoutLeft);
-        layoutHeight = Math.max(0, bottom - layoutTop);
     }
 
     @Override
-    @SuppressWarnings("unchecked")
     public void initGui() {
-        panelWidth = Math.min(318, width - 12);
+        boolean split = ownRevision != null;
+        panelWidth = Math.min(split ? 424 : 318, width - 12);
         x = (width - panelWidth) / 2;
         y = Math.max(2, (height - PANEL_HEIGHT) / 2);
-        gridX = x + (panelWidth - SLOT * 9) / 2;
         buttonList.clear();
-        nativeButton = null;
+        buttonHints.clear();
+        nodeButtons();
+        int content = panelWidth - 12;
+        int paneWidth = split ? (content - 6) / 2 : content;
+        target.layout(x + 6, y + 94, paneWidth);
+        sectionButtons(target, SECTION_BUTTON);
+        if (split) {
+            own.layout(x + panelWidth - 6 - paneWidth, y + 94, paneWidth);
+            sectionButtons(own, OWN_SECTION_BUTTON);
+        }
+        addButton(REFRESH, x + 6, y + 194, 75, 18, "Обновить", true);
+        if (update.node == 0) {
+            addButton(NATIVE, x + panelWidth - 112, y + 194, 106, 18, "Штатное окно", true);
+            buttonHints.put(NATIVE, "Открыть окно ServerUtilities на текущей ноде");
+        }
+    }
+
+    private void nodeButtons() {
         int tabCount = Math.min(TABS_PER_PAGE, update.nodes.size());
         boolean paging = update.nodes.size() > TABS_PER_PAGE;
-        int tabsX = x + (paging ? 27 : 8);
-        int tabWidth = (panelWidth - (paging ? 54 : 16)) / tabCount;
+        int tabsX = x + (paging ? 27 : 6);
+        int tabWidth = (panelWidth - (paging ? 54 : 12)) / tabCount;
         for (int i = 0; i < tabCount; i++) {
             int idx = page * TABS_PER_PAGE + i;
             if (idx >= update.nodes.size()) break;
             InventoryNetwork.Node node = update.nodes.get(idx);
             String label = (node.online() ? "" : "§7") + node.name();
-            addButton(idx, tabsX + tabWidth * i, y + 22, tabWidth - 3, label, idx != update.node);
+            addButton(idx, tabsX + tabWidth * i, y + 20, tabWidth - 2, 19, label, idx != update.node);
         }
         if (paging) {
-            addButton(PREVIOUS, x + 7, y + 22, 18, "<", page > 0);
-            addButton(NEXT, x + panelWidth - 25, y + 22, 18, ">", (page + 1) * TABS_PER_PAGE < update.nodes.size());
-        }
-        int sectionWidth = (panelWidth - 16) / 3;
-        addSection(InventorySection.MAIN, x + 8, y + 43, sectionWidth - 3);
-        addSection(InventorySection.ENDER, x + 8 + sectionWidth, y + 43, sectionWidth - 3);
-        addSection(InventorySection.BAUBLES, x + 8 + sectionWidth * 2, y + 43, sectionWidth - 3);
-        int galacticraftWidth = 82, refreshWidth = 68;
-        int tinkersWidth = panelWidth - 22 - galacticraftWidth - refreshWidth;
-        addSection(InventorySection.GALACTICRAFT, x + 8, y + 64, galacticraftWidth);
-        addSection(InventorySection.TINKERS, x + 11 + galacticraftWidth, y + 64, tinkersWidth);
-        addButton(REFRESH, x + panelWidth - 8 - refreshWidth, y + 64, refreshWidth, "Обновить", true);
-        if (update.node == 0) {
-            nativeButton = new GuiButton(NATIVE, x + panelWidth - 117, y + 85, 106, 15, "Штатное окно");
-            nativeButton.enabled = !waiting && !update.ended;
-            buttonList.add(nativeButton);
+            addButton(PREVIOUS, x + 6, y + 20, 18, 19, "<", page > 0);
+            addButton(NEXT, x + panelWidth - 24, y + 20, 18, 19, ">", (page + 1) * TABS_PER_PAGE < update.nodes.size());
         }
     }
 
-    private void addSection(InventorySection section, int x, int y, int width) {
-        addButton(SECTION_BUTTON + section.id, x, y, width, section.label, section != update.section);
+    private void sectionButtons(Pane pane, int firstId) {
+        for (InventorySection section : InventorySection.values()) {
+            int idx = section.id;
+            if (ownRevision == null && idx >= InventorySection.PERSONAL_BACKPACK.id) break;
+            int col = idx < 3 ? idx : idx - 3;
+            int columns = idx < 3 ? 3 : ownRevision == null ? 2 : 4;
+            int left = pane.left + pane.width * col / columns;
+            int right = pane.left + pane.width * (col + 1) / columns;
+            addButton(
+                firstId + idx,
+                left,
+                y + (idx < 3 ? 55 : 74),
+                right - left - 2,
+                17,
+                ownRevision == null ? section.label : TAB_LABELS[idx],
+                section != pane.section);
+            buttonHints.put(firstId + idx, section.label);
+        }
     }
 
     @SuppressWarnings("unchecked")
-    private void addButton(int id, int x, int y, int width, String label, boolean enabled) {
-        GuiButton button = new GuiButton(id, x, y, width, 19, fontRendererObj.trimStringToWidth(label, width - 8));
+    private void addButton(int id, int x, int y, int width, int height, String label, boolean enabled) {
+        GuiButton button = new GuiButton(id, x, y, width, height, fontRendererObj.trimStringToWidth(label, width - 6));
         button.enabled = enabled && !waiting && !update.ended;
         buttonList.add(button);
     }
@@ -146,15 +186,18 @@ public final class GuiClusterInventory extends GuiScreen {
                 page += button.id == PREVIOUS ? -1 : 1;
                 initGui();
             }
-            case REFRESH -> request(update.node, update.section);
+            case REFRESH -> request(update.node, target.section);
             case NATIVE -> {
                 InventoryNetwork.nativeView(update.view);
                 waitForReply("Открываю ServerUtilities…");
             }
             default -> {
-                if (button.id >= SECTION_BUTTON)
+                if (button.id >= OWN_SECTION_BUTTON) {
+                    InventoryNetwork.selectOwn(update.view, InventorySection.byId(button.id - OWN_SECTION_BUTTON));
+                    waitForReply("Читаю ваш инвентарь…");
+                } else if (button.id >= SECTION_BUTTON) {
                     request(update.node, InventorySection.byId(button.id - SECTION_BUTTON));
-                else request(button.id, update.section);
+                } else request(button.id, target.section);
             }
         }
     }
@@ -175,75 +218,76 @@ public final class GuiClusterInventory extends GuiScreen {
     public void drawScreen(int mouseX, int mouseY, float partialTicks) {
         drawDefaultBackground();
         drawRect(x, y, x + panelWidth, y + PANEL_HEIGHT, 0xEE1B2028);
-        drawCenteredString(fontRendererObj, "Инвентарь игрока " + update.target, width / 2, y + 8, 0xFFFFFF);
-        if (preview != null) {
-            String state = preview.online() ? "Игрок на сервере" : "Сохранённые данные";
-            drawString(
-                fontRendererObj,
-                state + (preview.simplified() ? " · краткий вид" : ""),
-                x + 8,
-                y + 88,
-                0xB4C7DD);
-            if (update.section == InventorySection.MAIN && !waiting) {
-                drawString(
-                    fontRendererObj,
-                    "Броня",
-                    gridX + 4 * SLOT - 6 - fontRendererObj.getStringWidth("Броня"),
-                    y + 105,
-                    0xB4C7DD);
-            }
-            if (!waiting) drawSlots();
+        drawCenteredString(fontRendererObj, "Инвентарь игрока " + update.target, width / 2, y + 7, 0xFFFFFF);
+        String state = target.preview == null ? "Инвентарь игрока"
+            : target.preview.online() ? "Игрок на сервере" : "Сохранённые данные";
+        drawString(fontRendererObj, state, target.left, y + 43, 0xB4C7DD);
+        drawPane(target);
+        if (ownRevision != null) {
+            drawString(fontRendererObj, "Мой инвентарь", own.left, y + 43, 0xB4C7DD);
+            drawPane(own);
         }
-        if (message.isEmpty()) {
-            drawCenteredString(fontRendererObj, "Выберите предмет, затем слот", width / 2, y + 205, 0xBCC5D0);
-            drawCenteredString(fontRendererObj, "ЛКМ — переместить, ПКМ — половину", width / 2, y + 216, 0xA1ADBA);
-        } else {
-            fontRendererObj.drawSplitString(message, x + 8, y + 204, panelWidth - 16, 0xFFE0A6);
+        String status = message.isEmpty() ? "Выбери предмет и слот. ПКМ в слоте назначения — половина." : message;
+        @SuppressWarnings("unchecked")
+        List<String> lines = fontRendererObj.listFormattedStringToWidth(status, panelWidth - 12);
+        for (int i = 0; i < Math.min(2, lines.size()); i++) {
+            drawString(fontRendererObj, lines.get(i), x + 6, y + 215 + 9 * i, message.isEmpty() ? 0xA1ADBA : 0xFFE0A6);
         }
         super.drawScreen(mouseX, mouseY, partialTicks);
-        if (nativeButton != null && nativeButton.enabled
-            && mouseX >= x + panelWidth - 117
-            && mouseX < x + panelWidth - 11
-            && mouseY >= y + 85
-            && mouseY < y + 100) {
-            drawHoveringText(
-                java.util.Collections.singletonList("Открыть ServerUtilities со своим инвентарём"),
-                mouseX,
-                mouseY,
-                fontRendererObj);
-        }
+        if (waiting) return;
         int hovered = slotAt(mouseX, mouseY);
-        if (hovered >= 0 && !waiting) {
-            InventoryNetwork.SlotPreview cell = preview.slots()[hovered];
+        if (hovered >= 0) {
+            SlotPreview cell = cell(hovered);
             if (cell.stack() != null) renderToolTip(cell.stack(), mouseX, mouseY);
-            else if (cell.occupied()) {
-                drawHoveringText(
-                    java.util.Collections.singletonList("Предмет не распознан"),
-                    mouseX,
-                    mouseY,
-                    fontRendererObj);
+            else if (cell.occupied()) tooltip("Предмет не распознан", mouseX, mouseY);
+            return;
+        }
+        if (lines.size() > 2 && mouseX >= x
+            && mouseX < x + panelWidth
+            && mouseY >= y + 214
+            && mouseY < y + PANEL_HEIGHT) {
+            drawHoveringText(lines, mouseX, mouseY, fontRendererObj);
+            return;
+        }
+        for (Object element : buttonList) {
+            GuiButton button = (GuiButton) element;
+            String hint = buttonHints.get(button.id);
+            if (hint != null && button.func_146115_a()) {
+                tooltip(hint, mouseX, mouseY);
+                return;
             }
         }
     }
 
-    private void drawSlots() {
-        for (int slot = 0; slot < preview.slots().length; slot++) {
-            if (!visible(slot)) continue;
-            int sx = slotX(slot), sy = slotY(slot);
-            int fill = slot == selected ? 0xFF536983 : 0xFF2D3440;
-            drawRect(sx, sy, sx + SLOT - 1, sy + SLOT - 1, fill);
+    private void tooltip(String text, int mouseX, int mouseY) {
+        drawHoveringText(Collections.singletonList(text), mouseX, mouseY, fontRendererObj);
+    }
+
+    private void drawPane(Pane pane) {
+        if (pane.preview == null) {
+            if (!waiting) drawCenteredString(
+                fontRendererObj,
+                "Раздел недоступен",
+                pane.left + pane.width / 2,
+                pane.top + 30,
+                0xA1ADBA);
+            return;
+        }
+        for (int i = 0; i < pane.preview.slots().length; i++) {
+            if (!pane.visible(i)) continue;
+            int sx = pane.slotX(i), sy = pane.slotY(i);
+            boolean marked = i + pane.offset == selected;
+            drawRect(sx, sy, sx + pane.size - 1, sy + pane.size - 1, marked ? 0xFF536983 : 0xFF2D3440);
         }
         GL11.glEnable(GL11.GL_DEPTH_TEST);
         RenderHelper.enableGUIStandardItemLighting();
-        for (int slot = 0; slot < preview.slots().length; slot++) {
-            if (!visible(slot)) continue;
-            InventoryNetwork.SlotPreview cell = preview.slots()[slot];
-            ItemStack stack = cell.stack();
-            int sx = slotX(slot), sy = slotY(slot);
-            if (stack != null) {
-                itemRender.renderItemAndEffectIntoGUI(fontRendererObj, mc.getTextureManager(), stack, sx + 1, sy + 1);
-                itemRender
-                    .renderItemOverlayIntoGUI(fontRendererObj, mc.getTextureManager(), stack, sx + 1, sy + 1, null);
+        for (int i = 0; i < pane.preview.slots().length; i++) {
+            if (!pane.visible(i)) continue;
+            SlotPreview cell = pane.preview.slots()[i];
+            int sx = pane.slotX(i), sy = pane.slotY(i);
+            int inset = pane.size > 16 ? 1 : 0;
+            if (cell.stack() != null) {
+                renderStack(cell.stack(), sx + inset, sy + inset, pane.size);
             } else if (cell.occupied()) {
                 fontRendererObj.drawStringWithShadow("?", sx + 5, sy + 4, 0xFFAA77);
             }
@@ -252,34 +296,23 @@ public final class GuiClusterInventory extends GuiScreen {
         GL11.glDisable(GL11.GL_DEPTH_TEST);
     }
 
-    private int slotX(int slot) {
-        if (update.section.modded()) {
-            return x + (panelWidth - layoutWidth) / 2 + preview.slots()[slot].x() - layoutLeft;
-        }
-        return gridX + (update.section == InventorySection.MAIN && slot >= 36 ? 5 + 39 - slot : slot % 9) * SLOT;
+    private void renderStack(ItemStack stack, int x, int y, int size) {
+        GL11.glPushMatrix();
+        GL11.glTranslatef(x, y, 0);
+        if (size < 16) GL11.glScalef(size / 16F, size / 16F, 1);
+        itemRender.renderItemAndEffectIntoGUI(fontRendererObj, mc.getTextureManager(), stack, 0, 0);
+        itemRender.renderItemOverlayIntoGUI(fontRendererObj, mc.getTextureManager(), stack, 0, 0, null);
+        GL11.glPopMatrix();
     }
 
-    private int slotY(int slot) {
-        if (update.section.modded()) return y + GRID_TOP + preview.slots()[slot].y() - layoutTop - scroll;
-        if (update.section == InventorySection.ENDER) return y + 105 + slot / 9 * SLOT;
-        if (slot < 9) return y + 179;
-        if (slot < 36) return y + 121 + (slot / 9 - 1) * SLOT;
-        return y + 100;
-    }
-
-    private boolean visible(int slot) {
-        if (!preview.slots()[slot].available()) return false;
-        int top = slotY(slot) - y;
-        return top >= GRID_TOP && top + SLOT <= GRID_BOTTOM;
+    private SlotPreview cell(int slot) {
+        Pane pane = slot >= own.offset ? own : target;
+        return pane.preview.slots()[slot - pane.offset];
     }
 
     private int slotAt(int mouseX, int mouseY) {
-        if (preview != null) for (int slot = 0; slot < preview.slots().length; slot++) {
-            if (!visible(slot)) continue;
-            int sx = slotX(slot), sy = slotY(slot);
-            if (mouseX >= sx && mouseX < sx + SLOT && mouseY >= sy && mouseY < sy + SLOT) return slot;
-        }
-        return -1;
+        int slot = target.slotAt(mouseX, mouseY);
+        return slot >= 0 || ownRevision == null ? slot : own.slotAt(mouseX, mouseY);
     }
 
     @Override
@@ -291,13 +324,15 @@ public final class GuiClusterInventory extends GuiScreen {
             selected = -1;
             return;
         }
-        InventoryNetwork.SlotPreview cell = preview.slots()[slot];
+        SlotPreview cell = cell(slot);
         if (cell.occupied() && cell.stack() == null) return;
         if (selected < 0) {
             if (cell.stack() != null) selected = slot;
             return;
         }
-        InventoryNetwork.move(update.view, update.node, update.section, selected, slot, button == 1);
+        if (selected >= own.offset || slot >= own.offset) InventoryNetwork
+            .moveOwn(update.view, ownRevision, own.section, target.section, update.node, selected, slot, button == 1);
+        else InventoryNetwork.move(update.view, update.node, target.section, selected, slot, button == 1);
         waitForReply("Сохраняю изменение…");
     }
 
@@ -305,9 +340,11 @@ public final class GuiClusterInventory extends GuiScreen {
     public void handleMouseInput() {
         super.handleMouseInput();
         int wheel = Mouse.getEventDWheel();
-        if (wheel != 0 && !waiting && preview != null && update.section.modded()) {
-            scroll = Math.max(0, Math.min(Math.max(0, layoutHeight - 5 * SLOT), scroll - Integer.signum(wheel) * SLOT));
-        }
+        if (wheel == 0 || waiting) return;
+        int mx = Mouse.getEventX() * width / mc.displayWidth;
+        int my = height - Mouse.getEventY() * height / mc.displayHeight - 1;
+        if (ownRevision != null && own.contains(mx, my)) own.scroll(wheel);
+        else if (target.contains(mx, my)) target.scroll(wheel);
     }
 
     @Override
@@ -318,5 +355,89 @@ public final class GuiClusterInventory extends GuiScreen {
     @Override
     public boolean doesGuiPauseGame() {
         return false;
+    }
+
+    private static final class Pane {
+
+        final int offset;
+        InventorySection section = InventorySection.MAIN;
+        InventoryNetwork.Preview preview;
+        int left, top, width, size;
+        int layoutX, layoutY, layoutWidth, layoutHeight, scroll;
+
+        Pane(int offset) {
+            this.offset = offset;
+        }
+
+        void apply(InventorySection section, byte[] slots) throws IOException {
+            if (this.section != section) scroll = 0;
+            this.section = section;
+            preview = InventoryNetwork.readPreview(slots, section);
+        }
+
+        void layout(int left, int top, int width) {
+            this.left = left;
+            this.top = top;
+            this.width = width;
+            size = Math.max(1, Math.min(18, width / 9));
+            if (preview == null || !section.modded()) return;
+            layoutX = layoutY = Integer.MAX_VALUE;
+            int right = 0, bottom = 0;
+            for (SlotPreview slot : preview.slots()) {
+                if (!slot.available()) continue;
+                layoutX = Math.min(layoutX, slot.x());
+                layoutY = Math.min(layoutY, slot.y());
+                right = Math.max(right, slot.x() + 18);
+                bottom = Math.max(bottom, slot.y() + 18);
+            }
+            layoutWidth = Math.max(0, right - layoutX) * size / 18;
+            layoutHeight = Math.max(0, bottom - layoutY) * size / 18;
+            scroll = Math.min(scroll, maxScroll());
+        }
+
+        int slotX(int slot) {
+            if (section.modded())
+                return left + (width - layoutWidth) / 2 + (preview.slots()[slot].x() - layoutX) * size / 18;
+            return left + (width - 9 * size) / 2
+                + (section == InventorySection.MAIN && slot >= 36 ? 44 - slot : slot % 9) * size;
+        }
+
+        int slotY(int slot) {
+            if (section.modded()) return top + (preview.slots()[slot].y() - layoutY) * size / 18 - scroll;
+            if (section == InventorySection.ENDER) return top + slot / 9 * size;
+            if (slot < 9) return top + 4 * size + 6;
+            if (slot < 36) return top + slot / 9 * size + 2;
+            return top;
+        }
+
+        boolean visible(int slot) {
+            if (!preview.slots()[slot].available()) return false;
+            int sx = slotX(slot), sy = slotY(slot);
+            return sx >= left && sx + size <= left + width && sy >= top && sy + size <= top + GRID_HEIGHT;
+        }
+
+        int slotAt(int mx, int my) {
+            if (preview == null || !contains(mx, my)) return -1;
+            for (int i = 0; i < preview.slots().length; i++) {
+                if (!visible(i)) continue;
+                int sx = slotX(i), sy = slotY(i);
+                if (mx >= sx && mx < sx + size && my >= sy && my < sy + size) return i + offset;
+            }
+            return -1;
+        }
+
+        boolean contains(int mx, int my) {
+            return mx >= left && mx < left + width && my >= top && my < top + GRID_HEIGHT;
+        }
+
+        void scroll(int wheel) {
+            if (section.modded() && preview != null) {
+                scroll = Math.max(0, Math.min(maxScroll(), scroll - Integer.signum(wheel) * size));
+            }
+        }
+
+        private int maxScroll() {
+            return Math.max(0, layoutHeight - GRID_HEIGHT / size * size);
+        }
     }
 }

@@ -38,6 +38,8 @@ import io.netty.buffer.ByteBuf;
 public final class InventoryNetwork {
 
     private static final String NAME = "cointinv2";
+    private static final String OWN_NAME = "cointinvself";
+    public static final int OWN_SLOTS = 128;
     static final int CLOSE = -1;
     static final int NATIVE = -2;
     static final int MAX_NODES = 64;
@@ -45,7 +47,10 @@ public final class InventoryNetwork {
     private static final int MAX_PREVIEW_NBT = 2 * 1024 * 1024;
     private static final Set<NetworkManager> clients = Collections
         .synchronizedSet(Collections.newSetFromMap(new WeakHashMap<>()));
+    private static final Set<NetworkManager> ownClients = Collections
+        .synchronizedSet(Collections.newSetFromMap(new WeakHashMap<>()));
     private static SimpleNetworkWrapper channel;
+    private static SimpleNetworkWrapper ownChannel;
 
     private InventoryNetwork() {}
 
@@ -54,13 +59,22 @@ public final class InventoryNetwork {
         channel = NetworkRegistry.INSTANCE.newSimpleChannel(NAME);
         channel.registerMessage(Update.Handler.class, Update.class, 0, Side.CLIENT);
         channel.registerMessage(Action.Handler.class, Action.class, 1, Side.SERVER);
+        ownChannel = NetworkRegistry.INSTANCE.newSimpleChannel(OWN_NAME);
+        ownChannel.registerMessage(OwnUpdate.Handler.class, OwnUpdate.class, 0, Side.CLIENT);
+        ownChannel.registerMessage(OwnAction.Handler.class, OwnAction.class, 1, Side.SERVER);
     }
 
     @SubscribeEvent
     public static void registration(FMLNetworkEvent.CustomPacketRegistrationEvent<?> event) {
-        if (event.side != Side.SERVER || !event.registrations.contains(NAME)) return;
-        if ("REGISTER".equals(event.operation)) clients.add(event.manager);
-        else clients.remove(event.manager);
+        if (event.side != Side.SERVER) return;
+        boolean register = "REGISTER".equals(event.operation);
+        if (event.registrations.contains(NAME)) setRegistered(clients, event.manager, register);
+        if (event.registrations.contains(OWN_NAME)) setRegistered(ownClients, event.manager, register);
+    }
+
+    private static void setRegistered(Set<NetworkManager> registered, NetworkManager manager, boolean enabled) {
+        if (enabled) registered.add(manager);
+        else registered.remove(manager);
     }
 
     static boolean supports(EntityPlayerMP player) {
@@ -72,12 +86,29 @@ public final class InventoryNetwork {
         channel.sendTo(update, player);
     }
 
+    static boolean supportsOwn(EntityPlayerMP player) {
+        return ownClients.contains(PollNetwork.connection(player));
+    }
+
+    static void sendOwn(EntityPlayerMP player, OwnUpdate update) {
+        if (supportsOwn(player)) ownChannel.sendTo(update, player);
+    }
+
     public static void request(UUID view, int node, InventorySection section) {
         channel.sendToServer(new Action(view, node, section, -1, -1, false));
     }
 
     public static void move(UUID view, int node, InventorySection section, int from, int to, boolean half) {
         channel.sendToServer(new Action(view, node, section, from, to, half));
+    }
+
+    public static void selectOwn(UUID view, InventorySection section) {
+        ownChannel.sendToServer(new OwnAction(view, view, section, InventorySection.MAIN, -1, -1, -1, false));
+    }
+
+    public static void moveOwn(UUID view, UUID revision, InventorySection own, InventorySection target, int node,
+        int from, int to, boolean half) {
+        ownChannel.sendToServer(new OwnAction(view, revision, own, target, node, from, to, half));
     }
 
     public static void close(UUID view) {
@@ -281,6 +312,114 @@ public final class InventoryNetwork {
             public IMessage onMessage(Action message, MessageContext context) {
                 EntityPlayerMP player = context.getServerHandler().playerEntity;
                 ClusterInventories.receive(player, message);
+                return null;
+            }
+        }
+    }
+
+    public static final class OwnUpdate implements IMessage {
+
+        public UUID view, revision;
+        public InventorySection section;
+        public String message;
+        public byte[] slots;
+
+        public OwnUpdate() {}
+
+        OwnUpdate(UUID view, UUID revision, InventorySection section, String message, byte[] slots) {
+            this.view = view;
+            this.revision = revision;
+            this.section = section;
+            this.message = message;
+            this.slots = slots;
+        }
+
+        @Override
+        public void toBytes(ByteBuf b) {
+            writeUuid(b, view);
+            writeUuid(b, revision);
+            b.writeByte(section.id);
+            ByteBufUtils.writeUTF8String(b, message);
+            b.writeShort(slots.length)
+                .writeBytes(slots);
+        }
+
+        @Override
+        public void fromBytes(ByteBuf b) {
+            view = readUuid(b);
+            revision = readUuid(b);
+            section = InventorySection.byId(b.readUnsignedByte());
+            message = ByteBufUtils.readUTF8String(b);
+            int size = b.readUnsignedShort();
+            if (size > MAX_PREVIEW_BYTES || b.readableBytes() != size)
+                throw new IllegalArgumentException("Invalid own inventory preview size");
+            slots = new byte[size];
+            b.readBytes(slots);
+        }
+
+        public static final class Handler implements IMessageHandler<OwnUpdate, IMessage> {
+
+            @Override
+            public IMessage onMessage(OwnUpdate message, MessageContext context) {
+                CointCore.proxy.receiveOwnInventory(
+                    context.getClientHandler()
+                        .getNetworkManager(),
+                    message);
+                return null;
+            }
+        }
+    }
+
+    public static final class OwnAction implements IMessage {
+
+        UUID view, revision;
+        InventorySection section, target;
+        int node, from, to;
+        boolean half;
+
+        public OwnAction() {}
+
+        private OwnAction(UUID view, UUID revision, InventorySection section, InventorySection target, int node,
+            int from, int to, boolean half) {
+            this.view = view;
+            this.revision = revision;
+            this.section = section;
+            this.target = target;
+            this.node = node;
+            this.from = from;
+            this.to = to;
+            this.half = half;
+        }
+
+        @Override
+        public void toBytes(ByteBuf b) {
+            writeUuid(b, view);
+            writeUuid(b, revision);
+            b.writeByte(section.id)
+                .writeByte(target.id)
+                .writeByte(node)
+                .writeShort(from)
+                .writeShort(to)
+                .writeBoolean(half);
+        }
+
+        @Override
+        public void fromBytes(ByteBuf b) {
+            view = readUuid(b);
+            revision = readUuid(b);
+            section = InventorySection.byId(b.readUnsignedByte());
+            target = InventorySection.byId(b.readUnsignedByte());
+            node = b.readByte();
+            from = b.readShort();
+            to = b.readShort();
+            half = b.readBoolean();
+        }
+
+        public static final class Handler implements IMessageHandler<OwnAction, IMessage> {
+
+            @Override
+            public IMessage onMessage(OwnAction message, MessageContext context) {
+                ClusterInventories.receiveOwn(context.getServerHandler().playerEntity, message);
                 return null;
             }
         }

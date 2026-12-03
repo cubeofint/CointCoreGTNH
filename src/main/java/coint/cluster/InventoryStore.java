@@ -19,6 +19,7 @@ final class InventoryStore {
     private static final int WAITING = 0;
     // Older builds only claim state 0 and would otherwise read a modded section as the main inventory.
     private static final int WAITING_MODDED = 3;
+    private static final int WAITING_BACKPACK = 4;
 
     private InventoryStore() {}
 
@@ -98,8 +99,9 @@ final class InventoryStore {
             p.setInt(12, request.section().id);
             p.setInt(
                 13,
-                request.section()
-                    .modded() ? WAITING_MODDED : WAITING);
+                request.section().id >= InventorySection.PERSONAL_BACKPACK.id ? WAITING_BACKPACK
+                    : request.section()
+                        .modded() ? WAITING_MODDED : WAITING);
             p.setString(14, request.targetName());
             p.executeUpdate();
         }
@@ -114,7 +116,7 @@ final class InventoryStore {
                 + "TIMESTAMPDIFF(MICROSECOND, NOW(3), created_at + INTERVAL "
                 + TIMEOUT_SECONDS
                 + " SECOND) "
-                + "FROM cluster_inventory_requests WHERE destination = ? AND state IN (0, 3) "
+                + "FROM cluster_inventory_requests WHERE destination = ? AND state IN (0, 3, 4) "
                 + "AND created_at > NOW(3) - INTERVAL "
                 + TIMEOUT_SECONDS
                 + " SECOND ORDER BY created_at LIMIT 8")) {
@@ -168,7 +170,7 @@ final class InventoryStore {
         List<Incoming> claimed = new ArrayList<>();
         if (!pending.isEmpty()) {
             try (PreparedStatement p = c.prepareStatement(
-                "UPDATE cluster_inventory_requests SET state = 1 WHERE id = ? AND state IN (0, 3) "
+                "UPDATE cluster_inventory_requests SET state = 1 WHERE id = ? AND state IN (0, 3, 4) "
                     + "AND created_at > NOW(3) - INTERVAL "
                     + TIMEOUT_SECONDS
                     + " SECOND")) {

@@ -41,6 +41,10 @@ public enum LateMixins implements IMixins {
         .setPhase(Phase.LATE)
         .addCommonMixins("backpackmod.MixinContainerAdvancedAudit")),
 
+    BAUBLES(new MixinBuilder("Baubles inventory transfer receipts").addRequiredMod(TargetMod.BAUBLES)
+        .setPhase(Phase.LATE)
+        .addCommonMixins("baubles.MixinInventoryBaublesTransferReceipts")),
+
     BETTERQUESTING(new MixinBuilder("BetterQuesting").addRequiredMod(TargetMod.BETTERQUESTING)
         .setPhase(Phase.LATE)
         .addCommonMixins(

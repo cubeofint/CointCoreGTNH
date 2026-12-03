@@ -114,6 +114,11 @@ public class ClientProxy extends CommonProxy {
     }
 
     @Override
+    public void receiveOwnInventory(NetworkManager connection, InventoryNetwork.OwnUpdate update) {
+        GuiClusterInventory.receiveOwn(connection, update);
+    }
+
+    @Override
     public void receiveTeamHistory(coint.cluster.PacketTeamHistory packet) {
         coint.client.GuiTeamHistory.receive(packet);
     }

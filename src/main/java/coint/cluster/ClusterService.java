@@ -562,11 +562,21 @@ public final class ClusterService {
                         .isEmpty()) {
                     results.add(() -> ClusterInventories.apply(inventories));
                 }
+                InventoryTransferStore.Batch transfers = InventoryTransferStore.poll(db, id);
+                if (!transfers.jobs()
+                    .isEmpty()
+                    || !transfers.replies()
+                        .isEmpty()) {
+                    if (!transfers.replies()
+                        .isEmpty()) InventoryTransferStore.notified(db, transfers.replies());
+                    results.add(() -> InventoryTransfers.apply(transfers));
+                }
                 long now = System.currentTimeMillis();
                 if (now >= nextPruneAt) {
                     nextPruneAt = now + PRUNE_EVERY_MS;
                     db.pruneChat(CHAT_KEEP_MINUTES);
                     InventoryStore.prune(db);
+                    InventoryTransferStore.prune(db);
                 }
             } catch (SQLException e) {
                 logError("read chat", e);

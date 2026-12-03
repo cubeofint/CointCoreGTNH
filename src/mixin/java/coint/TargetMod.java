@@ -8,6 +8,7 @@ public enum TargetMod implements ITargetMod {
     AE2FLUIDCRAFT("ae2fc"),
     APPLIEDENERGISTICS2("appliedenergistics2"),
     BACKPACK("Backpack"),
+    BAUBLES("Baubles"),
     BETTERQUESTING("betterquesting"),
     BLOODMAGIC("AWWayofTime"),
     BOTANIA("Botania"),

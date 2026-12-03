@@ -124,6 +124,8 @@ public class CommonProxy {
 
     public void receiveInventory(NetworkManager connection, InventoryNetwork.Update update) {}
 
+    public void receiveOwnInventory(NetworkManager connection, InventoryNetwork.OwnUpdate update) {}
+
     public void receiveTeamHistory(coint.cluster.PacketTeamHistory packet) {}
 
     public void setPDimRewardBlockedClient(boolean blocked) {}
