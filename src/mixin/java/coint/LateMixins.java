@@ -96,6 +96,10 @@ public enum LateMixins implements IMixins {
             "gregtech.MixinMTECablePowerRouting",
             "gregtech.MixinBaseMetaTileEntityEUIOFaces")),
 
+    GREGTECH_POWER_GOGGLES(new MixinBuilder("GregTech power goggles dimension guard").addRequiredMod(TargetMod.GREGTECH)
+        .setPhase(Phase.LATE)
+        .addCommonMixins("gregtech.MixinPowerGogglesUtil")),
+
     HARVESTCRAFT(new MixinBuilder("Pam's HarvestCraft").addRequiredMod(TargetMod.HARVESTCRAFT)
         .setPhase(Phase.LATE)
         .addCommonMixins("harvestcraft.MixinPamFishTrapChunkGuard")),
