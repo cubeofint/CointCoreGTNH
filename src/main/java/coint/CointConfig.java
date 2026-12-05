@@ -43,9 +43,12 @@ public class CointConfig {
 
     public static class Building {
 
+        @Config.Ignore
+        public static final int MAX_SELECTED_BLOCKS = 100_000;
+
         @Config.Comment("Maximum cuboid volume for //dset. Only the player's own base/claims and building blocks are allowed.")
-        @Config.DefaultInt(32768)
-        @Config.RangeInt(min = 1, max = 262144)
+        @Config.DefaultInt(MAX_SELECTED_BLOCKS)
+        @Config.RangeInt(min = 1, max = MAX_SELECTED_BLOCKS)
         @Config.Reloadable(RELOAD)
         public int maxBlocks;
 
@@ -55,7 +58,7 @@ public class CointConfig {
         @Config.Reloadable(RELOAD)
         public int blocksPerTick;
 
-        @Config.Comment("Additional building block registry names for //dset. No tile entities or liquids are permitted, even if listed. Chisel and concrete blocks are recognized automatically.")
+        @Config.Comment("Additional registry names for //dset. Decorative concrete, Ztones and Chisel are recognized automatically. Resource blocks, tile entities and liquids are excluded even when listed here.")
         @Config.DefaultStringList({})
         @Config.Reloadable(RELOAD)
         public String[] extraBlocks;

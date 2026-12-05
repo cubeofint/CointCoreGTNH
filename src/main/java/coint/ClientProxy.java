@@ -9,12 +9,14 @@ import coint.client.ClientTransfer;
 import coint.client.ClientWorldTravelEvents;
 import coint.client.ClientWorldTravelState;
 import coint.client.GuiClusterInventory;
+import coint.client.GuiDset;
 import coint.client.GuiLiteCraftingConfirm;
 import coint.client.GuiPoll;
 import coint.client.SrgbGuard;
 import coint.client.battlepass.CommandBattlePassPreview;
 import coint.cluster.InventoryNetwork;
 import coint.cluster.PollNetwork;
+import coint.commands.privilege.DsetNetwork;
 import coint.integration.appliedenergistics2.LiteCraftingMode;
 import coint.network.PacketOpenWorlds;
 import cpw.mods.fml.common.FMLCommonHandler;
@@ -111,6 +113,11 @@ public class ClientProxy extends CommonProxy {
     @Override
     public void receiveInventory(NetworkManager connection, InventoryNetwork.Update update) {
         GuiClusterInventory.receive(connection, update);
+    }
+
+    @Override
+    public void receiveDset(NetworkManager connection, DsetNetwork.Update update) {
+        GuiDset.receive(connection, update);
     }
 
     @Override

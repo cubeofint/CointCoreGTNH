@@ -11,6 +11,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
+import java.util.regex.Pattern;
 
 import net.minecraft.block.Block;
 import net.minecraft.block.BlockLiquid;
@@ -20,11 +21,14 @@ import net.minecraft.command.ICommandSender;
 import net.minecraft.command.WrongUsageException;
 import net.minecraft.entity.player.EntityPlayerMP;
 import net.minecraft.init.Blocks;
+import net.minecraft.item.Item;
+import net.minecraft.item.ItemStack;
 import net.minecraft.util.ChatComponentText;
 import net.minecraft.world.World;
 import net.minecraftforge.common.MinecraftForge;
 import net.minecraftforge.common.util.BlockSnapshot;
 import net.minecraftforge.event.world.BlockEvent;
+import net.minecraftforge.oredict.OreDictionary;
 
 import com.gtnewhorizon.gtnhlib.eventbus.EventBusSubscriber;
 
@@ -47,6 +51,13 @@ import serverutils.lib.util.permission.PermissionAPI;
 public final class CommandDset extends CommandBase {
 
     private static final String PERMISSION = "cointcore.command.dset";
+    private static final Pattern BLOCK_NAME_SEPARATORS = Pattern.compile("[^a-z0-9]");
+    private static final Pattern PROTECTED_RESOURCE_BLOCK = Pattern.compile(
+        "(?:blocks?(?:of)?)?(?:diamond|emerald|lapis(?:lazuli)?|gold|(?:cast)?iron|coal|redstone)(?:blocks?)?[0-9]*");
+    private static final Pattern DECORATIVE_BLOCK_ORE_TAG = Pattern.compile(
+        "block(?:Glass|Wool|Concrete|Stone|Marble|Limestone|Basalt|Granite|Wood|Clay|Brick|Sand|Gravel|Snow|Ice)");
+    private static final Pattern CONCRETE_BLOCK = Pattern.compile(
+        "gregtech:gt\\.blockconcretes[0-9]*|(?:gregtech|dreamcraft|etfuturum):(?:block_?)?concrete(?:_[a-z0-9_]+)?");
     private static final Map<UUID, Selection> selections = new HashMap<>();
     private static final Map<UUID, Job> jobs = new LinkedHashMap<>();
     private static final Map<UUID, Undo> undo = new LinkedHashMap<>();
@@ -87,6 +98,7 @@ public final class CommandDset extends CommandBase {
         jobs.clear();
         undo.clear();
         selections.clear();
+        DsetNetwork.reset();
     }
 
     @Override
@@ -111,23 +123,38 @@ public final class CommandDset extends CommandBase {
 
     @Override
     public boolean canCommandSenderUseCommand(ICommandSender sender) {
-        return sender instanceof EntityPlayerMP && PermissionAPI.hasPermission((EntityPlayerMP) sender, PERMISSION);
+        return sender instanceof EntityPlayerMP player && serverutilities$hasPermission(player);
+    }
+
+    // ServerUtilities invokes this mixin interface method for execution and command completion.
+    public boolean serverutilities$hasPermission(EntityPlayerMP player) {
+        return hasAccess(player);
+    }
+
+    static boolean hasAccess(EntityPlayerMP player) {
+        return PermissionAPI.hasPermission(player, PERMISSION);
     }
 
     @Override
     public void processCommand(ICommandSender sender, String[] args) {
         if (!canCommandSenderUseCommand(sender)) throw new CommandException("commands.generic.permission");
-        EntityPlayerMP player = (EntityPlayerMP) sender;
-        UUID id = player.getUniqueID();
         if (args.length != 1) throw new WrongUsageException(getCommandUsage(sender));
-        if (args[0].equals("cancel")) {
+        EntityPlayerMP player = (EntityPlayerMP) sender;
+        say(player, execute(player, args[0]));
+    }
+
+    static String execute(EntityPlayerMP player, String action) {
+        if (!hasAccess(player) || ClusterHomes.isGuest(player)) {
+            throw new CommandException("Нет доступа к стройке на этом сервере");
+        }
+        UUID id = player.getUniqueID();
+        if (action.equals("cancel")) {
             Job job = jobs.remove(id);
-            if (job != null) finish(job, "Отменено");
-            return;
+            return job == null ? "Нет активной операции" : finish(job, "Остановлено");
         }
         if (jobs.containsKey(id))
             throw new CommandException("Дождитесь завершения //dset или используйте //dset cancel");
-        if (args[0].equals("pos1") || args[0].equals("pos2")) {
+        if (action.equals("pos1") || action.equals("pos2")) {
             Selection s = selections.computeIfAbsent(id, key -> new Selection());
             int[] point = { (int) Math.floor(player.posX), (int) Math.floor(player.posY),
                 (int) Math.floor(player.posZ) };
@@ -136,13 +163,12 @@ public final class CommandDset extends CommandBase {
                 s.b = null;
             }
             s.dim = player.dimension;
-            if (args[0].equals("pos1")) s.a = point;
+            if (action.equals("pos1")) s.a = point;
             else s.b = point;
-            say(player, "Точка " + args[0] + ": " + Arrays.toString(point));
-            return;
+            return "Позиция сохранена: " + Arrays.toString(point);
         }
         if (jobs.size() >= 8) throw new CommandException("Слишком много активных строительных операций");
-        if (args[0].equals("undo")) {
+        if (action.equals("undo")) {
             Undo previous = undo.get(id);
             if (previous == null || previous.changes.isEmpty()) throw new CommandException("Нечего отменять");
             if (previous.dimension != player.dimension)
@@ -153,32 +179,68 @@ public final class CommandDset extends CommandBase {
                 reverse.pending.add(new Change(c.x, c.y, c.z, c.after, c.afterMeta, c.before, c.beforeMeta));
             reverse.applying = true;
             jobs.put(id, reverse);
-            say(player, "Проверяю и отменяю последнее изменение");
-            return;
+            return "Отменяю последнее изменение";
         }
-        String[] parts = args[0].split(":", -1);
-        if (parts.length < 2 || parts.length > 3) throw new WrongUsageException(getCommandUsage(sender));
+        String[] parts = action.split(":", -1);
+        if (parts.length < 2 || parts.length > 3) throw new WrongUsageException("//dset <mod:block[:meta]>");
         Block target = Block.getBlockFromName(parts[0] + ":" + parts[1]);
-        int metadata = parts.length == 3 ? parseIntBounded(sender, parts[2], 0, 15) : 0;
+        int metadata = parts.length == 3 ? parseIntBounded(player, parts[2], 0, 15) : 0;
         if (target == null || !building(target, metadata))
             throw new CommandException("Этот блок не разрешён для //dset");
-        Selection s = selections.get(id);
-        if (s == null || s.a == null || s.b == null || s.dim != player.dimension) s = worldEdit(player);
-        if (s == null) throw new CommandException("Выделите кубоид WorldEdit или задайте //dset pos1 и pos2");
+        Selection s = localSelection(player);
+        if (s == null || s.a == null || s.b == null) s = worldEdit(player);
+        if (s == null || s.a == null || s.b == null) {
+            throw new CommandException("Задайте две точки стройки или выделите кубоид WorldEdit");
+        }
+        int limit = limit();
+        int volume = volume(s);
+        if (volume > limit) throw new CommandException("Выделение превышает лимит " + limit + " блоков");
         int[] bounds = new int[6];
-        long volume = 1;
         for (int axis = 0; axis < 3; axis++) {
             bounds[axis] = Math.min(s.a[axis], s.b[axis]);
             bounds[axis + 3] = Math.max(s.a[axis], s.b[axis]);
-            long length = (long) bounds[axis + 3] - bounds[axis] + 1;
-            if (length > CointConfig.building.maxBlocks) throw new CommandException("Слишком большое выделение");
-            volume *= length;
         }
-        if (bounds[1] < 0 || bounds[4] >= player.worldObj.getActualHeight() || volume > CointConfig.building.maxBlocks)
-            throw new CommandException("Выделение превышает высоту мира или лимит " + CointConfig.building.maxBlocks);
+        if (bounds[1] < 0 || bounds[4] >= player.worldObj.getActualHeight()) {
+            throw new CommandException("Выделение выходит за высоту мира");
+        }
         Job job = new Job(player, player.worldObj, target, metadata, bounds);
         jobs.put(id, job);
-        say(player, "Проверяю " + volume + " блоков. Изменение начнётся после проверки всего выделения.");
+        return "Проверяю " + volume + " блоков";
+    }
+
+    static int limit() {
+        return Math.max(1, Math.min(CointConfig.Building.MAX_SELECTED_BLOCKS, CointConfig.building.maxBlocks));
+    }
+
+    static DsetNetwork.State state(EntityPlayerMP player) {
+        Selection s = localSelection(player);
+        if (s == null) s = worldEdit(player);
+        UUID id = player.getUniqueID();
+        Undo previous = undo.get(id);
+        return new DsetNetwork.State(
+            s == null ? null : s.a,
+            s == null ? null : s.b,
+            volume(s),
+            limit(),
+            jobs.containsKey(id),
+            previous != null && previous.dimension == player.dimension);
+    }
+
+    private static Selection localSelection(EntityPlayerMP player) {
+        Selection local = selections.get(player.getUniqueID());
+        return local != null && local.dim == player.dimension ? local : null;
+    }
+
+    private static int volume(Selection s) {
+        if (s == null || s.a == null || s.b == null) return 0;
+        int max = CointConfig.Building.MAX_SELECTED_BLOCKS;
+        long count = 1;
+        for (int axis = 0; axis < 3; axis++) {
+            long length = Math.abs((long) s.a[axis] - s.b[axis]) + 1;
+            if (count > max / length) return max + 1;
+            count *= length;
+        }
+        return (int) count;
     }
 
     static boolean building(Block block, int meta) {
@@ -188,26 +250,40 @@ public final class CommandDset extends CommandBase {
                 .isLiquid())
             return false;
         if (block == Blocks.air) return true;
-        net.minecraft.item.Item item = net.minecraft.item.Item.getItemFromBlock(block);
-        if (item == null) return false;
-        for (int ore : net.minecraftforge.oredict.OreDictionary
-            .getOreIDs(new net.minecraft.item.ItemStack(item, 1, meta))) {
-            String oreName = net.minecraftforge.oredict.OreDictionary.getOreName(ore);
-            if (oreName.startsWith("ore")) return false;
-            // Chisel also decorates resource storage blocks; those can be converted back to ingots/gems.
-            if (oreName.startsWith("block") && !oreName.matches(
-                "block(?:Glass|Wool|Concrete|Stone|Marble|Limestone|Basalt|Granite|Wood|Clay|Brick|Sand|Gravel|Snow|Ice).*"))
-                return false;
-        }
         String name = String.valueOf(Block.blockRegistry.getNameForObject(block))
             .toLowerCase(Locale.ROOT);
-        if (name.startsWith("minecraft:") && VANILLA.contains(name.substring(10))) return true;
-        // Use the owning namespace, not a loose substring that could admit machines.
-        if (name.startsWith("chisel:")) return true;
-        if (name.equals("gregtech:gt.blockconcretes")) return true;
-        if (name.matches("(?:chisel|gregtech|dreamcraft|etfuturum):(?:block_?)?concrete(?:_[a-z]+)?")) return true;
-        return Arrays.asList(CointConfig.building.extraBlocks)
-            .contains(name);
+        int separator = name.indexOf(':');
+        if (separator < 0) return false;
+        String blockName = name.substring(separator + 1);
+        String resourceName = BLOCK_NAME_SEPARATORS.matcher(blockName)
+            .replaceAll("");
+        if (PROTECTED_RESOURCE_BLOCK.matcher(resourceName)
+            .matches()) return false;
+
+        Item item = Item.getItemFromBlock(block);
+        if (item == null) return false;
+        boolean concrete = false;
+        for (int ore : OreDictionary.getOreIDs(new ItemStack(item, 1, meta))) {
+            String oreName = OreDictionary.getOreName(ore);
+            if (oreName.startsWith("ore")) return false;
+            // Chisel also decorates resource storage blocks; those can be converted back to ingots/gems.
+            if (oreName.startsWith("block") && !DECORATIVE_BLOCK_ORE_TAG.matcher(oreName)
+                .lookingAt()) {
+                return false;
+            }
+            if (oreName.startsWith("blockConcrete") || oreName.startsWith("stoneConcrete")) concrete = true;
+        }
+        if (name.startsWith("minecraft:") && VANILLA.contains(blockName)) return true;
+        if (concrete || name.startsWith("chisel:")
+            || name.startsWith("ztones:")
+            || CONCRETE_BLOCK.matcher(name)
+                .matches()) {
+            return true;
+        }
+        for (String extra : CointConfig.building.extraBlocks) {
+            if (name.equalsIgnoreCase(extra)) return true;
+        }
+        return false;
     }
 
     private static boolean owns(EntityPlayerMP player, World world, int x, int z) {
@@ -219,7 +295,9 @@ public final class CommandDset extends CommandBase {
         ForgePlayer fp = Universe.get()
             .getPlayer(player);
         if (fp == null || !fp.hasTeam()) return false;
-        ForgeTeam claimed = ClaimedChunks.instance.getChunkTeam(new ChunkDimPos(x, 0, z, world.provider.dimensionId));
+        ClaimedChunks claims = ClaimedChunks.instance;
+        ForgeTeam claimed = claims == null ? null
+            : claims.getChunkTeam(new ChunkDimPos(x, 0, z, world.provider.dimensionId));
         if (claimed != null && claimed.isValid()) return claimed.getUID() == fp.team.getUID();
         int personal = TeamsManager.get()
             .getDim(fp.team);
@@ -238,12 +316,12 @@ public final class CommandDset extends CommandBase {
                 while (budget-- > 0 && step(job)) {}
                 if (job.done) {
                     iterator.remove();
-                    finish(job, "Готово");
+                    report(job, "Готово");
                 }
             } catch (RuntimeException e) {
                 iterator.remove();
                 coint.CointCore.LOG.warn("[Dset] Stopped for {}", job.player.getCommandSenderName(), e);
-                finish(job, "Остановлено: " + e.getMessage());
+                report(job, "Остановлено: " + e.getMessage());
             }
         }
     }
@@ -311,7 +389,13 @@ public final class CommandDset extends CommandBase {
         return true;
     }
 
-    private static void finish(Job job, String status) {
+    private static void report(Job job, String status) {
+        String message = finish(job, status);
+        say(job.player, message);
+        DsetNetwork.refresh(job.player, message);
+    }
+
+    private static String finish(Job job, String status) {
         if (!job.changes.isEmpty()) {
             undo.put(job.player.getUniqueID(), new Undo(job.world.provider.dimensionId, new ArrayList<>(job.changes)));
             int retained = 0;
@@ -323,7 +407,7 @@ public final class CommandDset extends CommandBase {
                         .next()).changes.size();
             }
         }
-        say(job.player, status + ". Изменено: " + job.changes.size() + ". Отмена: //dset undo");
+        return status + ". Изменено: " + job.changes.size();
     }
 
     private static void say(EntityPlayerMP player, String text) {

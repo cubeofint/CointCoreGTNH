@@ -29,6 +29,7 @@ public final class GuiWorldTravelScreen extends GuiScreen {
     private final PacketOpenWorlds packet;
     private int page;
     private int selectedTier = -1;
+    private GuiButton build;
 
     GuiWorldTravelScreen(PacketOpenWorlds packet) {
         this.packet = packet;
@@ -48,6 +49,9 @@ public final class GuiWorldTravelScreen extends GuiScreen {
         if (packet.servers) {
             buttonList.add(new GuiButton(4, width / 2 + 112, navY, 80, 20, "§bСерверы"));
         }
+        build = new GuiButton(5, width - 90, 8, 80, 20, "§bСтройка");
+        build.visible = GuiDset.available();
+        buttonList.add(build);
 
         List<Integer> tiers = getTiers();
         int count = tiers.size() + 1;
@@ -74,6 +78,11 @@ public final class GuiWorldTravelScreen extends GuiScreen {
     }
 
     @Override
+    public void updateScreen() {
+        build.visible = GuiDset.available();
+    }
+
+    @Override
     protected void actionPerformed(GuiButton button) {
         if (button.id == 1 && page > 0) {
             page--;
@@ -83,6 +92,8 @@ public final class GuiWorldTravelScreen extends GuiScreen {
             mc.displayGuiScreen(null);
         } else if (button.id == 4) {
             ClientServers.open();
+        } else if (button.id == 5) {
+            GuiDset.requestOpen();
         } else if (button.id == FILTER_ALL_ID) {
             selectedTier = -1;
             page = 0;

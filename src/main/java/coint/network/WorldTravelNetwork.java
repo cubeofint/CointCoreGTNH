@@ -3,6 +3,7 @@ package coint.network;
 import net.minecraft.entity.player.EntityPlayerMP;
 
 import coint.CointCore;
+import coint.commands.privilege.DsetNetwork;
 import coint.worldtravel.WorldTravelManager;
 import cpw.mods.fml.common.network.NetworkRegistry;
 import cpw.mods.fml.common.network.simpleimpl.SimpleNetworkWrapper;
@@ -93,6 +94,7 @@ public final class WorldTravelNetwork {
             WorldTravelManager.getViewEntries(player));
         packet.servers = coint.cluster.ClusterService.isRunning();
         CHANNEL.sendTo(packet, player);
+        DsetNetwork.announce(player);
     }
 
     public static void requestOpen() {

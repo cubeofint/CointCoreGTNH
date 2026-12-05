@@ -11,14 +11,19 @@ The current website patch, guarded installer, catalog migration/import commands 
 mode prints the changes. `--apply` creates an exact sibling backup, preserves the file's owner/mode, then replaces
 the file atomically. Staff, epoch and individual player sections are retained.
 
-| Rank | Additional homes | Additional changes |
-| --- | ---: | --- |
-| Thorium | 1 | Base player capabilities; no new kit |
-| Uranium | 2 | `/charge`, up to 1,000,000 EU or RF, 30 s cooldown |
-| Plutonium | 3 | Relevant SU/CointCore command cooldowns become zero |
-| Quantum | 4 | Inherits Plutonium and existing Quantum capabilities |
-| Fusion | 5 | Cabinet chat color |
-| Singularity | 6 | `/maxcharge`, `//dset`, cabinet prefix/name/prefix color; configurable `/expadd` |
+| Rank | Bonus homes | Bonus claims | Bonus force-loads | New capabilities |
+| --- | ---: | ---: | ---: | --- |
+| Thorium | 1 | 25 | 0 | `/feed`, `/heal` |
+| Uranium | 2 | 25 | 10 | `/repair` |
+| Plutonium | 3 | 50 | 25 | KeepInventory and `/charge` with a 30-second cooldown |
+| Quantum | 4 | Configured on Quantum | Configured on Quantum | `/fly` and zero cooldown for the listed SU and CointCore commands |
+| Fusion | 5 | 150 | 75 | `/god`, `/maxcharge` and cabinet chat color |
+| Singularity | 6 | 300 | 150 | `/tpl`, `/vanish toggle`, `//dset` and cabinet prefix/name/prefix color |
+
+`/feed`, `/heal`, and `/repair` have a five-minute cooldown where available on Thorium and Uranium.
+Quantum takes its configured chunk bonuses when present and inherits Plutonium's bonuses otherwise.
+The tier listed for each permission defines its unlock point. Review the dry run for active lower tiers
+with a direct grant from the earlier policy before applying.
 
 Higher donor ranks inherit lower donor rights. Do not add `player` as a parent of Thorium: SU already adds the
 default player rank independently. Inheriting it through a donor rank can override the player's epoch homes,
@@ -66,6 +71,10 @@ Player claim counts, paid balances and donation receipts are not part of this ca
 
 ## Safe building
 
+Open **M → Стройка** on your home gameplay server. Set each corner at your current position, then choose a block
+from the searchable palette and click **Заполнить**. The menu shows the selected volume and lets you stop or undo
+an edit. The menu and command use the same permission and protection checks.
+
 `//dset` is a dedicated building command, independent of unrestricted WorldEdit permissions:
 
 ```text
@@ -86,11 +95,14 @@ block. A later conflict stops the operation; already completed positions can be 
 The block journal records the actual old/new block and metadata only after a committed change, including undo;
 cancelled edits and the item held in the player's hand are not recorded as placed blocks.
 
-The default allowlist covers common vanilla building blocks, GregTech concrete and decorative Chisel blocks.
-Tile entities, containers, liquids, ores and resource storage blocks are excluded, including resource variants from
-Chisel. `building.extraBlocks` adds exact registry names but does not bypass these restrictions. Default limits:
-32,768 selected blocks and 256 checked/changed positions per server tick across all active jobs. Undo is bounded
-and retains no player/world references after the operation.
+The default allowlist covers common vanilla building blocks, decorative concrete, Ztones and Chisel.
+Tile entities, liquids, ores and resource storage blocks are excluded, including decorative variants of diamond,
+emerald, lapis, gold, iron, coal and redstone blocks. The same exclusions apply to names in `building.extraBlocks`.
+
+The hard selection limit is 100,000 blocks. Set `I:maxBlocks=100000` in the `building` section of
+`cointcore/cointcore.cfg` on Alpha and Endgame if an existing installation still has the old limit.
+The default tick budget covers 256 positions per server tick across all jobs. Undo is bounded and retains
+no player/world references after the operation.
 
 ## Cabinet cosmetics
 
@@ -138,8 +150,10 @@ limits are retained. The website patch also supplies grouped kit UI and optional
   limits for kit products. Check compressed chest contents, not only the wrapper.
 - Use a non-OP account at an epoch with several homes. Verify the epoch base plus 1–6 bonus homes at each tier;
   repeat after changing tier, expiry and changing nodes.
-- Check Uranium `/charge` twice within 30 seconds; verify the energy delta is at most 1,000,000. Repeat as Plutonium
-  with zero cooldown. `/maxcharge` must include armor and baubles as Singularity.
+- Check Plutonium `/charge` twice within 30 seconds and verify the energy delta is at most 1,000,000.
+  Repeat as Quantum with zero cooldown. Check `/maxcharge` on Fusion with armor and baubles.
+- Check `/tpl` and `/vanish toggle` as Singularity. Check that the ordinary donor rank lacks the permission
+  for moving another player and the administrative vanish subcommands.
 - Verify kit counts before/after claiming on the home node, reconnecting and synchronization. Check that a paid
   individual kit can be claimed without its free-claim rank. Kit creation on a replica must be rejected.
 - For `//dset`, test an own claim, an own personal dimension, a foreign claim, an unclaimed overworld chunk,

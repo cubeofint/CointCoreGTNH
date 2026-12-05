@@ -8,6 +8,7 @@ import coint.cluster.ClusterPolls;
 import coint.cluster.InventoryNetwork;
 import coint.cluster.PollNetwork;
 import coint.commands.CmdRegistry;
+import coint.commands.privilege.DsetNetwork;
 import coint.commands.spy.DmLogger;
 import coint.commands.temprank.TempRankManager;
 import coint.commands.temprank.TempRankTask;
@@ -68,6 +69,7 @@ public class CommonProxy {
         LiteCraftingMode.initNetwork();
         PollNetwork.init();
         InventoryNetwork.init();
+        DsetNetwork.init();
         coint.cluster.TeamHistoryNetwork.init();
         coint.migration.MigrationNetwork.init();
         coint.supply.SupplyBlocks.register();
@@ -123,6 +125,8 @@ public class CommonProxy {
     public void receivePollReply(NetworkManager connection, PollNetwork.Reply reply) {}
 
     public void receiveInventory(NetworkManager connection, InventoryNetwork.Update update) {}
+
+    public void receiveDset(NetworkManager connection, DsetNetwork.Update update) {}
 
     public void receiveOwnInventory(NetworkManager connection, InventoryNetwork.OwnUpdate update) {}
 

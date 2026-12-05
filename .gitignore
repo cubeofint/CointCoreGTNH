@@ -4,7 +4,11 @@
 /.vscode/
 /run/
 /build/
-/tools/
+/tools/*
+!/tools/configure-gtnh-privileges.cjs
+!/tools/tests/
+/tools/tests/*
+!/tools/tests/privilege-config.test.cjs
 /test/
 /eclipse/
 .classpath
