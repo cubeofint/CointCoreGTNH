@@ -116,6 +116,11 @@ public enum LateMixins implements IMixins {
         .setPhase(Phase.LATE)
         .addCommonMixins("mattermanipulator.MixinAbstractBuildable")),
 
+    OPENCOMPUTERS_NEI(new MixinBuilder("OpenComputers NEI drag and drop").addRequiredMod(TargetMod.OPENCOMPUTERS)
+        .addRequiredMod(TargetMod.NOTENOUGHITEMS)
+        .setPhase(Phase.LATE)
+        .addClientMixins("opencomputers.MixinNeiGuiHandler")),
+
     PERSONALSPACE(new MixinBuilder("PersonalSpace").addRequiredMod(TargetMod.PERSONALSPACE)
         .setPhase(Phase.LATE)
         .addCommonMixins(

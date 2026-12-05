@@ -22,6 +22,8 @@ public enum TargetMod implements ITargetMod {
     JABBA("JABBA"),
     HODGEPODGE("hodgepodge"),
     MATTERMANIPULATOR("matter-manipulator"),
+    NOTENOUGHITEMS("NotEnoughItems"),
+    OPENCOMPUTERS("OpenComputers"),
     PERSONALSPACE("personalspace"),
     SERVERUTILITIES("serverutilities"),
     THAUMCRAFT("Thaumcraft"),
