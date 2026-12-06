@@ -26,6 +26,7 @@ public enum TargetMod implements ITargetMod {
     OPENCOMPUTERS("OpenComputers"),
     PERSONALSPACE("personalspace"),
     SERVERUTILITIES("serverutilities"),
+    STRUCTURECOMPAT("structurecompat"),
     THAUMCRAFT("Thaumcraft"),
     THAUMICEXPLORATION("ThaumicExploration"),
     WORLDEDIT("worldedit");

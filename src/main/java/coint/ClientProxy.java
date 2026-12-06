@@ -12,6 +12,7 @@ import coint.client.GuiClusterInventory;
 import coint.client.GuiDset;
 import coint.client.GuiLiteCraftingConfirm;
 import coint.client.GuiPoll;
+import coint.client.LogisticsPipesNotice;
 import coint.client.SrgbGuard;
 import coint.client.battlepass.CommandBattlePassPreview;
 import coint.cluster.InventoryNetwork;
@@ -47,6 +48,7 @@ public class ClientProxy extends CommonProxy {
             .register(new GuiPoll.Ticker());
         MinecraftForge.EVENT_BUS.register(new ClientRestartOverlay());
         MinecraftForge.EVENT_BUS.register(new GuiLiteCraftingConfirm.Listener());
+        MinecraftForge.EVENT_BUS.register(new LogisticsPipesNotice());
         MinecraftForge.EVENT_BUS.register(new coint.client.ClientCardsOverlay());
         cpw.mods.fml.client.registry.ClientRegistry
             .bindTileEntitySpecialRenderer(coint.cards.TileCardTable.class, new coint.client.RenderCardTable());

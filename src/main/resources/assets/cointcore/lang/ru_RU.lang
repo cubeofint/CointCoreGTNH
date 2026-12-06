@@ -249,3 +249,6 @@ cointcore.ae2.liteCrafting.scope.inherit=Этот Level Maintainer вернёт�
 cointcore.ae2.liteCrafting.keep=Оставить Lite
 cointcore.ae2.liteCrafting.disable=Отключить
 cointcore.ae2.liteCrafting.inherit=Сбросить выбор
+
+cointcore.logisticspipes.placement_denied=На COINT ставить блоки из данного мода нельзя
+cointcore.logisticspipes.placement_reason=из-за сильной нагрузки на TPS.

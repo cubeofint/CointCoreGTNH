@@ -57,7 +57,8 @@ public enum LateMixins implements IMixins {
             "betterquesting.MixinBQPeriodicCacheRefresh",
             "betterquesting.MixinQuestInstanceProgressSave",
             "betterquesting.MixinTaskBaseProgressSave",
-            "betterquesting.MixinTaskProgressableBaseProgressSave")),
+            "betterquesting.MixinTaskProgressableBaseProgressSave")
+        .addClientMixins("betterquesting.MixinGuiQuestLogisticsPipesNotice")),
 
     BLOODMAGIC(new MixinBuilder("BloodMagic").addRequiredMod(TargetMod.BLOODMAGIC)
         .setPhase(Phase.LATE)
@@ -150,6 +151,12 @@ public enum LateMixins implements IMixins {
             "serverutilities.MixinInvseeContainerTarget",
             "serverutilities.MixinServerUtilitiesPlayerDataNickSync")
         .addClientMixins("serverutilities.MixinMessageUpdateTabName")),
+
+    STRUCTURECOMPAT(
+        new MixinBuilder("StructureCompat wireless terminal view cells").addRequiredMod(TargetMod.STRUCTURECOMPAT)
+            .addRequiredMod(TargetMod.APPLIEDENERGISTICS2)
+            .setPhase(Phase.LATE)
+            .addCommonMixins("structurecompat.MixinCompatWctViewCells")),
 
     THAUMICEXPLORATION(new MixinBuilder("Thaumic Exploration").addRequiredMod(TargetMod.THAUMICEXPLORATION)
         .setPhase(Phase.LATE)

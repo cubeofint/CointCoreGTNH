@@ -249,3 +249,6 @@ cointcore.ae2.liteCrafting.scope.inherit=This Level Maintainer will use the netw
 cointcore.ae2.liteCrafting.keep=Keep Lite
 cointcore.ae2.liteCrafting.disable=Disable
 cointcore.ae2.liteCrafting.inherit=Use network setting
+
+cointcore.logisticspipes.placement_denied=Placing blocks from this mod is disabled on COINT
+cointcore.logisticspipes.placement_reason=due to the heavy impact on server TPS.
