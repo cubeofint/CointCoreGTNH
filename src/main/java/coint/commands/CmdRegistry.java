@@ -23,6 +23,7 @@ public class CmdRegistry {
         event.registerServerCommand(new CommandKit());
         event.registerServerCommand(new coint.cosmetic.CommandCosmetic());
         event.registerServerCommand(new coint.cosmetic.CommandShop());
+        event.registerServerCommand(new coint.cluster.CommandSpawnTeleport());
         event.registerServerCommand(new CommandNightVision());
         event.registerServerCommand(new CommandTpAlias());
         event.registerServerCommand(new CommandWarn());

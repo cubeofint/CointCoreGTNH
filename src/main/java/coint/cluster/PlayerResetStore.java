@@ -66,7 +66,7 @@ final class PlayerResetStore {
         return new GameProfile(entry.getKey(), entry.getValue());
     }
 
-    private static void lockAccount(Connection c, String uuid) throws SQLException {
+    static void lockAccount(Connection c, String uuid) throws SQLException {
         execute(c, "INSERT IGNORE INTO cluster_player_reset_accounts (uuid) VALUES (?)", uuid);
         try (PreparedStatement p = c
             .prepareStatement("SELECT uuid FROM cluster_player_reset_accounts WHERE uuid = ? FOR UPDATE")) {
