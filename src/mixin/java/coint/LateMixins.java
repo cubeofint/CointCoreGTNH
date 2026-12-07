@@ -143,6 +143,7 @@ public enum LateMixins implements IMixins {
             "serverutilities.MixinUniverseDottedPlayerName",
             "serverutilities.MixinForgeTeamPDimReward",
             "serverutilities.MixinClaimedChunksDisabledRightClick",
+            "serverutilities.MixinClaimedChunksHubInteractions",
             "serverutilities.MixinCmdTPACluster",
             "serverutilities.MixinCmdTPAcceptCluster",
             "serverutilities.MixinCmdRTPCurrentWorld",

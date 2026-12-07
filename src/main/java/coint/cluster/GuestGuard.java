@@ -2,6 +2,7 @@ package coint.cluster;
 
 import java.util.Locale;
 
+import net.minecraft.block.Block;
 import net.minecraft.command.ICommand;
 import net.minecraft.entity.item.EntityItem;
 import net.minecraft.entity.player.EntityPlayer;
@@ -19,6 +20,8 @@ import net.minecraftforge.event.world.BlockEvent;
 import com.gtnewhorizon.gtnhlib.eventbus.EventBusSubscriber;
 
 import coint.CointConfig;
+import coint.cards.BlockCardTable;
+import coint.cards.CardTables;
 import cpw.mods.fml.common.eventhandler.EventPriority;
 import cpw.mods.fml.common.eventhandler.SubscribeEvent;
 
@@ -75,31 +78,17 @@ public final class GuestGuard {
 
     @SubscribeEvent(priority = EventPriority.HIGHEST)
     public static void onInteract(PlayerInteractEvent event) {
-        if (event.action == PlayerInteractEvent.Action.RIGHT_CLICK_BLOCK && ClusterService.isRunning()
-            && ClusterHub.isHub()
-            && event.entityPlayer.getHeldItem() == null
-            && !event.entityPlayer.isSneaking()
-            && event.world.getBlock(event.x, event.y, event.z)
-                .getClass()
-                .getName()
-                .equals("jds.bibliocraft.blocks.BlockSeat")) {
-            // BiblioCraft 1.11.7's empty-hand activation only sits down. Do not allow its carpet,
-            // seat-back or drill branches through guest/claim protection, or run held-item use.
+        Block publicBlock = publicHubInteractionBlock(event);
+        if (publicBlock != null) {
+            EntityPlayerMP player = (EntityPlayerMP) event.entityPlayer;
+            // Handle only this block action. Cancel normal handling so it can't also use the held item.
             event.setCanceled(true);
-            if (!event.world.isRemote && event.entityPlayer instanceof EntityPlayerMP player
-                && player.ridingEntity == null) {
-                event.world.getBlock(event.x, event.y, event.z)
+            if (publicBlock instanceof BlockCardTable) {
+                CardTables.use(player, event.x, event.y, event.z);
+            } else if (player.ridingEntity == null) {
+                publicBlock
                     .onBlockActivated(event.world, event.x, event.y, event.z, player, event.face, 0.5F, 0.5F, 0.5F);
             }
-            return;
-        }
-        if (event.action == PlayerInteractEvent.Action.RIGHT_CLICK_BLOCK
-            && event.world.getBlock(event.x, event.y, event.z) instanceof coint.cards.BlockCardTable
-            && ClusterService.isRunning()
-            && ClusterHub.isHub()) {
-            event.setCanceled(true);
-            if (event.entityPlayer instanceof EntityPlayerMP player)
-                coint.cards.CardTables.use(player, event.x, event.y, event.z);
             return;
         }
         if (ClusterHomes.isGuest(event.entityPlayer)) {
@@ -108,6 +97,25 @@ public final class GuestGuard {
                 notice(event.entityPlayer, "пользоваться блоками и предметами");
             }
         }
+    }
+
+    /** The public Hub actions that can proceed through a ServerUtilities claim. */
+    public static Block publicHubInteractionBlock(PlayerInteractEvent event) {
+        if (event.action != PlayerInteractEvent.Action.RIGHT_CLICK_BLOCK || event.world.isRemote
+            || !(event.entityPlayer instanceof EntityPlayerMP player)
+            || !ClusterService.isRunning()
+            || !ClusterHub.isHub()) {
+            return null;
+        }
+
+        Block block = event.world.getBlock(event.x, event.y, event.z);
+        if (block instanceof BlockCardTable) return block;
+
+        // This is BiblioCraft's sit branch. Sneaking or holding an item can change the seat.
+        return player.getHeldItem() == null && !player.isSneaking()
+            && "jds.bibliocraft.blocks.BlockSeat".equals(
+                block.getClass()
+                    .getName()) ? block : null;
     }
 
     @SubscribeEvent(priority = EventPriority.HIGHEST)
