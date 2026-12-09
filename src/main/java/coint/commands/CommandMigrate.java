@@ -43,7 +43,7 @@ public class CommandMigrate extends CommandBase {
         return "/migrate [ui] | export <player> [target] | import <file.zip> | queue <file.zip> <target>"
             + " | nodes | requests | accept <id> [confirm] | move <player> <target> | move-status <id> | move-resume <id>"
             + " | move-finish-import <id> confirm-reviewed | request <player> <target>"
-            + " | move-recover-wallet <id> confirm-reviewed"
+            + " | move-recover-wallet <id> confirm-reviewed | move-repair-quests <id>"
             + " | check <player> <target> | batch plan <epoch> <target> | batch run/status/stop <id>";
     }
 
@@ -150,6 +150,10 @@ public class CommandMigrate extends CommandBase {
             coint.migration.MigrationMove.resume(sender, args[1]);
             return;
         }
+        if (args.length == 2 && "move-repair-quests".equalsIgnoreCase(args[0])) {
+            coint.migration.MigrationMove.repairQuests(sender, args[1]);
+            return;
+        }
         if (args.length == 0 || (args.length == 1 && "ui".equalsIgnoreCase(args[0]))) {
             if (sender instanceof EntityPlayerMP player) {
                 if (!coint.migration.MigrationConsent.reopen(player)) MigrationCoordinator.open(player);
@@ -216,7 +220,8 @@ public class CommandMigrate extends CommandBase {
                 "batch",
                 "move-status",
                 "move-resume",
-                "move-recover-wallet");
+                "move-recover-wallet",
+                "move-repair-quests");
         }
         if (args.length == 2 && "batch".equalsIgnoreCase(args[0])) {
             return getListOfStringsMatchingLastWord(args, "plan", "run", "status", "stop");

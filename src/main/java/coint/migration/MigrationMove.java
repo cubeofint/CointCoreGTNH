@@ -19,6 +19,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 import net.minecraft.command.ICommandSender;
+import net.minecraft.nbt.NBTTagList;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.world.WorldServer;
 import net.minecraft.world.chunk.storage.RegionFileCache;
@@ -34,6 +35,7 @@ import coint.cluster.ClusterService;
 import coint.commands.CommandMigrate;
 import coint.player.TeamsManager;
 import coint.supply.SupplyServerTasks;
+import cpw.mods.fml.common.Loader;
 import cpw.mods.fml.common.eventhandler.SubscribeEvent;
 import cpw.mods.fml.common.gameevent.TickEvent;
 import serverutils.data.ClaimedChunk;
@@ -810,6 +812,84 @@ public final class MigrationMove {
 
     private static String readFile(Path file) throws IOException {
         return new String(Files.readAllBytes(file), StandardCharsets.UTF_8);
+    }
+
+    /** Replays only BetterQuesting progress from the verified archive of a completed move. */
+    public static void repairQuests(ICommandSender sender, String id) {
+        if (sender != MinecraftServer.getServer()) {
+            tell(sender, "§cВосстановление квестов доступно из консоли целевой ноды.");
+            return;
+        }
+        try {
+            if (!Loader.isModLoaded("betterquesting")) throw new IOException("BetterQuesting не установлен");
+            if (!UUID.fromString(id)
+                .toString()
+                .equals(id)) throw new IOException("Invalid ID");
+            if (busy()) throw new IOException("Другая операция ещё выполняется");
+            MoveRecord move = JSON.fromJson(readFile(root().resolve(id + "/request.json")), MoveRecord.class);
+            move.validate();
+            if (!id.equals(move.id) || !ClusterService.nodeId()
+                .equals(move.target))
+                throw new IOException("Восстановление выполняется на целевой ноде " + move.target);
+            String hash = archiveHash(move);
+            confirmedImport(move);
+            if (!read(move, "done").equals(move.target + ":" + hash) || !read(move, "retired").equals(hash))
+                throw new IOException("Нужен завершённый перенос");
+            offline(move);
+            Archive archive = JSON.fromJson(read(move, "archive.json"), Archive.class);
+            File zip = MigrationStorage.child(MigrationStorage.archives(), archive.name);
+            if (Files.notExists(zip.toPath()))
+                zip = MigrationStorage.child(MigrationStorage.archives(), "imported/" + archive.name);
+            File source = zip;
+            MigrationStorage.Session storage = MigrationStorage.session();
+            Map<String, Map<String, Integer>> targetIds = MigrationData.idMap();
+            boolean extendedIds = MigrationRegistryRemap.hasExtendedIds();
+            long session = generation;
+            active = id;
+            IO.execute(() -> {
+                try {
+                    Map<UUID, NBTTagList> progress = QuestData.readArchive(source, move, hash, targetIds, extendedIds);
+                    SupplyServerTasks.run(() -> {
+                        if (session != generation) return;
+                        try {
+                            storage.check();
+                            if (MigrationExporter.isRunning() || MigrationImporter.isRunning())
+                                throw new IOException("Начался другой импорт или экспорт");
+                            offline(move);
+                            if (!hash.equals(archiveHash(move)) || !targetIds.equals(MigrationData.idMap()))
+                                throw new IOException("Квитанция архива или карта ID изменилась во время проверки");
+                            if (progress.isEmpty()) throw new IOException("В архиве отсутствуют файлы прогресса");
+                            Path backupRoot = MigrationStorage.child(MigrationStorage.localDirectory(), "quest-repair")
+                                .toPath();
+                            Files.createDirectories(backupRoot);
+                            File backup = Files.createTempDirectory(backupRoot, move.id + "-")
+                                .toFile();
+                            QuestData.mergeProgress(progress, storage.world, backup);
+                            tell(
+                                sender,
+                                "§aКвестовый прогресс сохранён для " + progress.size()
+                                    + " участников. Резервная копия целевых файлов: "
+                                    + backup);
+                        } catch (IOException | RuntimeException e) {
+                            CointCore.LOG.error("[TeamMove] Quest recovery failed for {}", id, e);
+                            tell(sender, "§cВосстановление квестов остановлено: " + e.getMessage());
+                        } finally {
+                            active = null;
+                        }
+                    });
+                } catch (IOException | RuntimeException e) {
+                    SupplyServerTasks.run(() -> {
+                        if (session != generation) return;
+                        active = null;
+                        CointCore.LOG.error("[TeamMove] Quest archive check failed for {}", id, e);
+                        tell(sender, "§cАрхив квестов не прочитан: " + e.getMessage());
+                    });
+                }
+            });
+            tell(sender, "§eПроверяю архив переноса " + id + " перед восстановлением квестов.");
+        } catch (IOException | RuntimeException e) {
+            tell(sender, "§cВосстановление невозможно: " + e.getMessage());
+        }
     }
 
     /** Explicit console attestation after independent inspection; never repeats the file import. */

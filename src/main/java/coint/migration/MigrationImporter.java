@@ -17,6 +17,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Date;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -386,6 +387,12 @@ public final class MigrationImporter {
         try (Reader reader = new InputStreamReader(
             new FileInputStream(new File(staging, MANIFEST)),
             StandardCharsets.UTF_8)) {
+            return readManifest(reader);
+        }
+    }
+
+    static Map<String, Object> readManifest(Reader reader) throws IOException {
+        try {
             Map<String, Object> manifest = GSON.fromJson(reader, new TypeToken<Map<String, Object>>() {}.getType());
             if (manifest == null) throw new IOException("Empty manifest");
             return manifest;
@@ -550,10 +557,18 @@ public final class MigrationImporter {
         }
 
         // 2. Files. Whatever is replaced goes to migrations/replaced/<stamp>/.
+        Map<UUID, NBTTagList> questProgress = new LinkedHashMap<>();
         try {
             MigrationCosmetics.check(staging, manifest);
             MigrationBackpacks.check(staging, manifest);
             MigrationVending.check(staging, manifest, operation.move);
+            if (Loader.isModLoaded("betterquesting")) for (Map<String, Object> player : players) {
+                UUID id = UUID.fromString(str(player.get("uuid")));
+                File progress = MigrationStorage.child(sourceRoot, QuestData.progressPath(id));
+                if (!progress.isFile()) continue;
+                questProgress.put(id, QuestData.readProgress(progress, id));
+                QuestData.ensureProgressLoaded(id);
+            }
         } catch (IOException e) {
             return e.getMessage();
         }
@@ -651,12 +666,10 @@ public final class MigrationImporter {
 
         // 4. Quests, party, Blood Magic.
         if (Loader.isModLoaded("betterquesting")) {
-            for (Map<String, Object> p : players) {
-                String uuid = str(p.get("uuid"));
-                File progress = new File(sourceRoot, "betterquesting/QuestProgress/" + uuid + ".json");
-                if (progress.isFile()) {
-                    QuestData.mergeProgress(progress, UUID.fromString(uuid));
-                }
+            try {
+                QuestData.mergeProgress(questProgress, worldDir, replaced);
+            } catch (IOException e) {
+                return e.getMessage();
             }
             File party = new File(staging, MigrationData.PARTY_FILE);
             if (party.isFile()) {
