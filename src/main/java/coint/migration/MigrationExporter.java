@@ -301,7 +301,7 @@ public final class MigrationExporter {
                 "notes",
                 Arrays.asList(
                     "Import on the target server with /migrate import <file> (it may keep running).",
-                    "The target world must be a copy of this one (same block/item ID map): the import checks it.",
+                    "The importer checks registry names and translates supported staged saves to the target ID map.",
                     move == null ? "Not included: anything outside the personal worlds, wireless EU, EnderStorage."
                         : "Move includes claimed external chunks, private EnderStorage, wireless EU and GT space projects. Public shared channels are not team-owned."));
             try (Writer writer = new OutputStreamWriter(

@@ -80,6 +80,8 @@ public final class MigrationImporter {
         final String expectedSource;
         final MoveRecord move;
         final boolean walletRecovery;
+        final Map<String, Map<String, Integer>> targetIds;
+        final boolean extendedIds;
         List<MigrationWalletRecovery.VerifiedFile> verifiedFiles;
         Map<String, Path> recoveryChunks;
         List<MigrationChunkRecovery> verifiedChunks;
@@ -88,7 +90,7 @@ public final class MigrationImporter {
 
         Operation(ICommandSender sender, MigrationStorage.Session session, File original, Path lock,
             String expectedSource, java.util.function.BiConsumer<Boolean, String> done, MoveRecord move,
-            boolean walletRecovery) {
+            boolean walletRecovery, Map<String, Map<String, Integer>> targetIds, boolean extendedIds) {
             this.sender = sender;
             this.session = session;
             this.original = original;
@@ -97,6 +99,8 @@ public final class MigrationImporter {
             this.done = done;
             this.move = move;
             this.walletRecovery = walletRecovery;
+            this.targetIds = targetIds;
+            this.extendedIds = extendedIds;
             archiveDirectory = original.getParentFile();
             workspace = new File(session.world.getParentFile(), "migrations/.import-" + UUID.randomUUID());
             staging = new File(workspace, "unpacked");
@@ -218,6 +222,8 @@ public final class MigrationImporter {
             session.check();
             Map<String, Path> recoveryChunks = walletRecovery ? MigrationChunkRecovery.targets(move, session.world)
                 : null;
+            Map<String, Map<String, Integer>> targetIds = MigrationData.idMap();
+            boolean extendedIds = MigrationRegistryRemap.hasExtendedIds();
             operation = new Operation(
                 sender,
                 session,
@@ -226,7 +232,9 @@ public final class MigrationImporter {
                 expectedSourceNode,
                 done,
                 move,
-                walletRecovery);
+                walletRecovery,
+                targetIds,
+                extendedIds);
             operation.recoveryChunks = recoveryChunks;
         } catch (IOException e) {
             return "Общая папка недоступна или занята импортом (.import.lock): " + e.getMessage();
@@ -256,6 +264,18 @@ public final class MigrationImporter {
                     throw new IOException("sourceNode архива отличается от подтверждённого запроса");
                 }
                 validatePaths(operation, manifest);
+                if (num(manifest.get("format")) < MigrationData.FORMAT)
+                    throw new IOException("Архив сделан старой версией экспорта. Сделайте экспорт заново.");
+                MigrationRegistryRemap remap = MigrationRegistryRemap
+                    .plan(manifest.get("idMap"), operation.targetIds, operation.extendedIds);
+                if (remap.size() > 0) {
+                    int changed = MigrationArchiveRemap.prepare(operation.staging, remap, operation.session);
+                    CointCore.LOG.info(
+                        "[Migrate] {}: translated {} registry entries in {} staged files",
+                        zip.getName(),
+                        remap.size(),
+                        changed);
+                }
                 if (operation.walletRecovery) {
                     operation.verifiedFiles = MigrationWalletRecovery.verifyFiles(operation, manifest);
                     operation.verifiedChunks = MigrationChunkRecovery.verify(operation, manifest);
@@ -264,11 +284,11 @@ public final class MigrationImporter {
             } catch (IOException | RuntimeException e) {
                 CointCore.LOG.error(
                     operation.walletRecovery ? "[Migrate] Recovery verification failed for {}"
-                        : "[Migrate] Could not unpack {}",
+                        : "[Migrate] Could not prepare {}",
                     zip,
                     e);
                 error = (operation.walletRecovery ? "Проверка восстановления не пройдена: "
-                    : "Не удалось распаковать архив: ") + e.getMessage();
+                    : "Не удалось подготовить архив: ") + e.getMessage();
             }
             synchronized (operation) {
                 operation.preparing = false;
@@ -477,17 +497,9 @@ public final class MigrationImporter {
             return "архив сделан старой версией экспорта: сделайте экспорт заново";
         }
 
-        // 1. Checks: nothing is touched unless all of them pass.
-        @SuppressWarnings("unchecked")
-        List<String> mismatches = MigrationData
-            .idMismatches((Map<String, Map<String, Number>>) (Map<?, ?>) manifest.get("idMap"));
-        if (!mismatches.isEmpty()) {
-            CointCore.LOG.warn("[Migrate] ID map differs from {}: {}", zip.getName(), mismatches);
-            return "карта ID блоков/предметов отличается (" + mismatches.size()
-                + "), например: "
-                + String.join("; ", mismatches.subList(0, Math.min(3, mismatches.size())))
-                + ". Мир должен быть копией исходного.";
-        }
+        // The archive worker verified and translated the copy against this specific registry snapshot.
+        if (!operation.targetIds.equals(MigrationData.idMap()))
+            return "карта ID целевой ноды изменилась во время подготовки импорта";
         if (operation.walletRecovery) return MigrationWalletRecovery.finish(operation, manifest);
         File worldDir = operation.session.world;
         String sourceWorld = str(manifest.get("worldFolder"));

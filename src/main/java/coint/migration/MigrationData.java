@@ -55,28 +55,6 @@ final class MigrationData {
         return map;
     }
 
-    /** The ids that differ between the exported map and this server's: empty when blocks and items stay the same. */
-    static List<String> idMismatches(Map<String, Map<String, Number>> exported) {
-        List<String> wrong = new ArrayList<>();
-        Map<String, Map<String, Integer>> here = idMap();
-        for (String kind : new String[] { "blocks", "items" }) {
-            Map<String, Number> theirs = exported == null ? null : exported.get(kind);
-            if (theirs == null) {
-                wrong.add("нет карты " + kind);
-                continue;
-            }
-            Map<String, Integer> ours = here.get(kind);
-            for (Map.Entry<String, Number> e : theirs.entrySet()) {
-                Integer id = ours.get(e.getKey());
-                if (id == null || id != e.getValue()
-                    .intValue()) {
-                    wrong.add(kind + " " + e.getKey() + ": " + e.getValue() + " -> " + id);
-                }
-            }
-        }
-        return wrong;
-    }
-
     static void describePlayer(UUID id, String name, Map<String, Object> info) {
         info.put(
             "personalDimensionRewardConsumed",

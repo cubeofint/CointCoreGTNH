@@ -49,6 +49,7 @@ public final class MigrationPreflight {
 
         public String id;
         public int vendingFormat;
+        public int registryRemaps;
         public List<String> problems = new ArrayList<>();
 
         public boolean ready() {
@@ -106,6 +107,8 @@ public final class MigrationPreflight {
                     : "§cПеренос заблокирован: " + report.problems.size() + " проблем. ID: " + report.id));
         for (int i = 0; i < Math.min(20, report.problems.size()); i++)
             sender.addChatMessage(new ChatComponentText("§e" + report.problems.get(i)));
+        if (report.ready() && report.registryRemaps > 0) sender.addChatMessage(
+            new ChatComponentText("§eВ копии архива потребуется перенумеровать ID: " + report.registryRemaps));
         if (report.problems.size() > 20) sender.addChatMessage(
             new ChatComponentText("§eПолный отчёт: preflight/" + report.id + "/report.json в общей папке миграций"));
     }
@@ -326,12 +329,12 @@ public final class MigrationPreflight {
                         if (!ClusterService.nodeId()
                             .equals(move.target)) continue;
                         Report report = inspect(move, true);
-                        if (request.ids == null) report.problems.add("Нет карты ID исходной ноды");
-                        else {
-                            @SuppressWarnings("unchecked")
-                            Map<String, Map<String, Number>> ids = (Map<String, Map<String, Number>>) (Map<?, ?>) request.ids;
-                            for (String mismatch : MigrationData.idMismatches(ids))
-                                report.problems.add("Карта ID: " + mismatch);
+                        try {
+                            report.registryRemaps = MigrationRegistryRemap
+                                .plan(request.ids, MigrationData.idMap(), MigrationRegistryRemap.hasExtendedIds())
+                                .size();
+                        } catch (IOException e) {
+                            report.problems.add("Карта ID: " + e.getMessage());
                         }
                         write(result, report);
                     } catch (Exception e) {
@@ -354,6 +357,7 @@ public final class MigrationPreflight {
                         if (target == null || !report.id.equals(target.id) || target.problems == null)
                             throw new IOException("Повреждён результат проверки");
                         report.problems.addAll(target.problems);
+                        report.registryRemaps = target.registryRemaps;
                         if (p.request.move.vendingSnapshot != null && target.vendingFormat != 1) report.problems.add(
                             "Целевая нода не поддерживает перенос кошельков VendingMachine; обновите CointCore на обеих игровых нодах");
                     } catch (IOException | RuntimeException e) {
