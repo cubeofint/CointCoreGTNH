@@ -369,14 +369,14 @@ public final class MigrationMove {
             put(
                 move,
                 "approved",
-                "Claims checked on " + move.target + (move.vendingSnapshot == null ? "" : "; vending=1"));
+                "Claims checked on " + move.target
+                    + (MigrationVending.hasWirelessSnapshot(move) ? "; wireless=1" : "")
+                    + (move.vendingSnapshot == null ? "" : "; vending=1"));
         } else if (!target && has(move, "approved")
             && !has(move, "source-start")
             && !has(move, "archive.json")
             && !has(move, "imported")) {
-                if (move.vendingSnapshot != null && !read(move, "approved").endsWith("; vending=1"))
-                    throw new IOException(
-                        "Цель не поддерживает перенос кошельков VendingMachine; обновите CointCore на целевой ноде");
+                requireTargetTeamDataSupport(move);
                 offline(move);
                 MigrationChunks.checkClaims(move, false);
                 MigrationChunks.materialize(move);
@@ -441,7 +441,7 @@ public final class MigrationMove {
                                             + "; исходные данные сохранены, вход заблокирован");
                                     if (move.vendingSnapshot != null) {
                                         MigrationVending.verifyImported(move);
-                                        put(move, "vending-imported", archive.sha256);
+                                        markTeamDataImported(move, archive.sha256);
                                     }
                                     put(move, "imported", archive.sha256);
                                 } catch (IOException e) {
@@ -512,6 +512,22 @@ public final class MigrationMove {
                 });
             }
         });
+    }
+
+    private static void requireTargetTeamDataSupport(MoveRecord move) throws IOException {
+        if (move.vendingSnapshot == null) return;
+        String approval = read(move, "approved");
+        if (!approval.endsWith("; vending=1")) throw new IOException(
+            "Цель не поддерживает перенос кошельков VendingMachine; обновите CointCore на целевой ноде");
+        if (MigrationVending.hasWirelessSnapshot(move) && !approval.endsWith("; wireless=1; vending=1"))
+            throw new IOException("Целевая нода не подтвердила поддержку переноса wireless EU");
+    }
+
+    private static void markTeamDataImported(MoveRecord move, String hash) throws IOException {
+        String receipt = MigrationVending.receipt(move, hash);
+        if (!has(move, "vending-imported")) put(move, "vending-imported", receipt);
+        else if (!read(move, "vending-imported").equals(receipt))
+            throw new IOException("Квитанция импорта данных команды GTNHLib не совпадает");
     }
 
     private static boolean retire(MoveRecord move) throws Exception {
@@ -689,14 +705,18 @@ public final class MigrationMove {
                 new String(Files.readAllBytes(root().resolve(id + "/request.json")), StandardCharsets.UTF_8),
                 MoveRecord.class);
             move.validate();
+            if (!id.equals(move.id)) throw new IOException("Move ID mismatch");
             if (!ClusterService.nodeId()
                 .equals(move.source)
                 && !ClusterService.nodeId()
                     .equals(move.target))
                 throw new IOException("Не та нода");
-            if (!has(move, "imported")) throw new IOException(
-                "Нет подтверждённого импорта. Нужна ручная проверка файлов, повторный импорт небезопасен.");
             if (has(move, "done")) throw new IOException("Перенос уже завершён");
+            if (!has(move, "imported")) {
+                retryCopy(move);
+                tell(sender, "§eПовторяю подготовку архива переноса " + id + " на исходной ноде.");
+                return;
+            }
             confirmedImport(move);
             Files.deleteIfExists(directory(move).resolve("error"));
             reportedErrors.remove(id);
@@ -704,6 +724,36 @@ public final class MigrationMove {
         } catch (IOException | RuntimeException e) {
             tell(sender, "§cПродолжение невозможно: " + e.getMessage());
         }
+    }
+
+    private static void retryCopy(MoveRecord move) throws IOException {
+        if (!ClusterService.nodeId()
+            .equals(move.source)) throw new IOException("Повтор экспорта доступен на исходной ноде " + move.source);
+        if (!CointConfig.cluster.migrationEnabled || !ClusterService.isRunning())
+            throw new IOException("Кластер и миграция должны быть включены");
+        if (busy()) throw new IOException("Другая операция ещё выполняется");
+        if (!has(move, "checked") || !has(move, "approved")
+            || !has(move, "source-start")
+            || !has(move, "error")
+            || !read(move, "error").startsWith("java.io.IOException: Ошибка копирования файлов: "))
+            throw new IOException("В журнале нет подтверждённой ошибки подготовки архива");
+        for (String step : new String[] { "archive.json", "target-start", "importing", "imported", "retired" })
+            if (has(move, step)) throw new IOException("Требуется проверка журнала после публикации архива");
+        if (!Files.notExists(
+            MigrationStorage.child(MigrationStorage.localDirectory(), "move-snapshots/" + move.id)
+                .toPath()))
+            throw new IOException("В журнале уже есть сохранённый снимок экспорта");
+        for (String player : move.players) if (!move.id.equals(readFile(playerLock(player))))
+            throw new IOException("Изменилась блокировка игрока " + player);
+        offline(move);
+        requireTargetTeamDataSupport(move);
+        MigrationGuard.checkConflict(move);
+        MigrationChunks.checkClaims(move, false);
+        MigrationGlobalData.preflight(move);
+        // Keep the failure marker until the export marker is removed, so this is safe to retry after a shutdown.
+        Files.deleteIfExists(directory(move).resolve("exporting"));
+        Files.delete(directory(move).resolve("error"));
+        reportedErrors.remove(move.id);
     }
 
     /** Verify the already placed data and finish SU after the wallet persistence comparison failed. */
@@ -737,7 +787,7 @@ public final class MigrationMove {
                         return;
                     }
                     put(move, "wallet-recovered", hash);
-                    put(move, "vending-imported", hash);
+                    markTeamDataImported(move, hash);
                     put(move, "imported", hash);
                     tell(
                         sender,
@@ -814,7 +864,7 @@ public final class MigrationMove {
                                 + hash);
                         if (move.vendingSnapshot != null) {
                             MigrationVending.verifyImported(move);
-                            if (!has(move, "vending-imported")) put(move, "vending-imported", hash);
+                            markTeamDataImported(move, hash);
                         }
                         put(move, "imported", hash);
                         // Keep error and all freezes until the administrator explicitly resumes the source.

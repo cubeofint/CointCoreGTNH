@@ -5,6 +5,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.io.Reader;
+import java.math.BigInteger;
 import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -40,13 +41,20 @@ import com.gtnewhorizon.gtnhlib.util.NBTJson;
 
 import cpw.mods.fml.common.Loader;
 
-/** Vending wallets live in GTNHLib teams, not in a player's file or the vending machine tile. */
+/** Transfers the VendingMachine wallet and wireless EU stored on GTNHLib teams. */
 final class MigrationVending {
 
     static final String FILE = "cointcore-migration/vending.dat";
     private static final String VM = "VM";
+    private static final String WIRELESS = "wirelessNetwork";
+    private static final String ENERGY = "energy";
 
     private MigrationVending() {}
+
+    static boolean hasTeamWireless() {
+        return TeamDataRegistry.getRegisteredKeys()
+            .contains(WIRELESS);
+    }
 
     private static Set<UUID> players(List<Map<String, Object>> players) {
         Set<UUID> ids = new HashSet<>();
@@ -74,10 +82,20 @@ final class MigrationVending {
     }
 
     private static NBTTagCompound data(ITeamData data) throws IOException {
-        if (data == null) throw new IOException("Не зарегистрированы данные кошелька VendingMachine");
+        if (data == null) throw new IOException("Не зарегистрированы данные команды GTNHLib");
         NBTTagCompound tag = new NBTTagCompound();
         data.writeToNBT(tag);
         return (NBTTagCompound) canonical(tag);
+    }
+
+    private static BigInteger wirelessBalance(NBTTagCompound tag) throws IOException {
+        try {
+            BigInteger amount = new BigInteger(tag.getString(ENERGY));
+            if (amount.signum() >= 0) return amount;
+        } catch (NumberFormatException e) {
+            throw new IOException("Повреждён баланс wireless EU", e);
+        }
+        throw new IOException("Отрицательный баланс wireless EU");
     }
 
     private static NBTTagCompound meaningful(String key, NBTTagCompound data) {
@@ -126,7 +144,7 @@ final class MigrationVending {
         return value.copy();
     }
 
-    private static NBTTagCompound team(Team team, boolean allData) throws IOException {
+    private static NBTTagCompound team(Team team, boolean allData, boolean wireless) throws IOException {
         NBTTagCompound tag = new NBTTagCompound();
         tag.setString(
             "UUID",
@@ -145,6 +163,9 @@ final class MigrationVending {
                 entry.getValue()
                     .writeToNBT(raw);
                 values.setTag(entry.getKey(), raw);
+            } else if (wireless && WIRELESS.equals(entry.getKey()) && entry.getValue() != null) {
+                NBTTagCompound balance = data(entry.getValue());
+                if (wirelessBalance(balance).signum() > 0) values.setTag(WIRELESS, balance);
             }
         }
         if (!values.hasKey(VM, 10)) throw new IOException("Нет кошелька VendingMachine у команды " + team.getTeamId());
@@ -162,11 +183,15 @@ final class MigrationVending {
             legacy(players);
             checkIncoming(decode(move.vendingSnapshot), players);
         }
-        if (Loader.isModLoaded("vendingmachine")) capture(
-            new HashSet<>(
-                move.players.stream()
-                    .map(UUID::fromString)
-                    .collect(Collectors.toList())));
+        Set<UUID> members = move.players.stream()
+            .map(UUID::fromString)
+            .collect(Collectors.toSet());
+        if (Loader.isModLoaded("vendingmachine")) capture(members, !move.joining());
+        else if (hasTeamWireless() && !move.joining()) for (Team team : targets(members)) {
+            ITeamData stored = team.getData(WIRELESS);
+            if (stored != null && wirelessBalance(data(stored)).signum() > 0)
+                throw new IOException("Для переноса сохранённого wireless EU нужен снимок команды GTNHLib");
+        }
     }
 
     static void prepare(MoveRecord move) throws IOException {
@@ -177,7 +202,8 @@ final class MigrationVending {
                         new HashSet<>(
                             move.players.stream()
                                 .map(UUID::fromString)
-                                .collect(Collectors.toList())))));
+                                .collect(Collectors.toList())),
+                        !move.joining())));
     }
 
     private static NBTTagCompound decode(String encoded) throws IOException {
@@ -206,7 +232,7 @@ final class MigrationVending {
         }
     }
 
-    static NBTTagCompound capture(Set<UUID> players) throws IOException {
+    static NBTTagCompound capture(Set<UUID> players, boolean wireless) throws IOException {
         legacy(players);
         NBTTagCompound result = new NBTTagCompound();
         result.setInteger("Format", 1);
@@ -216,7 +242,7 @@ final class MigrationVending {
             if (Collections.disjoint(team.getMembers(), players)) continue;
             if (!players.containsAll(team.getMembers())) throw new IOException(
                 "Общий кошелёк VendingMachine включает игроков вне переносимой команды: " + team.getTeamName());
-            NBTTagCompound tag = team(team, false);
+            NBTTagCompound tag = team(team, false, wireless);
             validate(tag, players);
             groups.appendTag(tag);
         }
@@ -228,7 +254,7 @@ final class MigrationVending {
         if (move != null && move.vendingSnapshot == null) return; // In-flight moves created by older builds keep old
                                                                   // behaviour.
         if (!Loader.isModLoaded("vendingmachine")) return;
-        write(MigrationStorage.child(staging, FILE), capture(players(players)));
+        write(MigrationStorage.child(staging, FILE), capture(players(players), move != null && !move.joining()));
         if (move != null) {
             File retained = MigrationStorage.child(retained(move), FILE);
             NBTTagCompound snapshot = (NBTTagCompound) canonical(read(MigrationStorage.child(staging, FILE)));
@@ -254,8 +280,9 @@ final class MigrationVending {
                 throw new IOException("Чужая команда VendingMachine в архиве");
             if (!group.getCompoundTag("TeamData")
                 .hasKey(VM, 10)) throw new IOException("Нет данных кошелька VendingMachine в архиве");
-            NBTTagCompound vm = group.getCompoundTag("TeamData")
-                .getCompoundTag(VM);
+            NBTTagCompound values = group.getCompoundTag("TeamData");
+            if (values.hasKey(WIRELESS)) wirelessBalance(values.getCompoundTag(WIRELESS));
+            NBTTagCompound vm = values.getCompoundTag(VM);
             NBTTagList personal = vm.getTagList("players", 10);
             Set<UUID> seen = new HashSet<>();
             wallet(vm.getCompoundTag("wallet"));
@@ -293,7 +320,7 @@ final class MigrationVending {
         return teams;
     }
 
-    static void check(File staging, Map<String, Object> manifest) throws IOException {
+    static void check(File staging, Map<String, Object> manifest, MoveRecord move) throws IOException {
         File file = MigrationStorage.child(staging, FILE);
         if (!file.isFile()) {
             if (manifest.containsKey("vending")) throw new IOException("В архиве отсутствуют кошельки VendingMachine");
@@ -303,6 +330,12 @@ final class MigrationVending {
         Set<UUID> players = players(MigrationImporter.list(manifest.get("players")));
         legacy(players);
         NBTTagCompound snapshot = read(file);
+        if (hasWireless(snapshot) || move != null && hasWirelessSnapshot(move)) {
+            if (move == null || move.joining()
+                || move.vendingSnapshot == null
+                || !canonical(snapshot).equals(decode(move.vendingSnapshot)))
+                throw new IOException("Архив wireless EU не совпадает с заявкой на перенос команды");
+        }
         checkIncoming(snapshot, players);
     }
 
@@ -322,12 +355,18 @@ final class MigrationVending {
             Team byId = TeamManager.getTeamById(UUID.fromString(group.getString("UUID")));
             if (byId != null && !existing.contains(byId))
                 throw new IOException("UUID команды VendingMachine занят на цели");
+            boolean incomingWireless = group.getCompoundTag("TeamData")
+                .hasKey(WIRELESS, 10);
+            if (incomingWireless && !hasTeamWireless()) throw new IOException("На цели нет хранилища wireless EU");
             for (Team team : existing) {
                 if (!members.containsAll(team.getMembers())) throw new IOException(
                     "На цели кошелёк VendingMachine общий с другой командой: " + team.getTeamName());
                 boolean sameGroup = existing.size() == 1 && members.equals(team.getMembers());
+                if (incomingWireless && team.getData(WIRELESS) == null)
+                    throw new IOException("В целевой команде отсутствуют данные wireless EU: " + team.getTeamName());
                 for (Map.Entry<String, ITeamData> entry : team.getAllDataEntries()) {
-                    if (sameGroup && !VM.equals(entry.getKey())) continue;
+                    String key = entry.getKey();
+                    if (sameGroup && !VM.equals(key) && !(incomingWireless && WIRELESS.equals(key))) continue;
                     NBTTagCompound current = data(entry.getValue());
                     NBTTagCompound empty = data(TeamDataRegistry.construct(entry.getKey()));
                     // Equal amounts alone never prove that money was already imported.
@@ -342,18 +381,19 @@ final class MigrationVending {
         }
     }
 
-    static void install(File staging, Map<String, Object> manifest, File backup) throws IOException {
-        check(staging, manifest);
+    static void install(File staging, Map<String, Object> manifest, File backup, MoveRecord move) throws IOException {
+        check(staging, manifest, move);
         File file = MigrationStorage.child(staging, FILE);
         if (!file.isFile()) return;
         Set<UUID> players = players(MigrationImporter.list(manifest.get("players")));
         NBTTagCompound before = new NBTTagCompound();
         NBTTagList oldGroups = new NBTTagList();
-        for (Team team : targets(players)) oldGroups.appendTag(team(team, true));
+        for (Team team : targets(players)) oldGroups.appendTag(team(team, true, false));
         before.setTag("Groups", oldGroups);
         File copy = MigrationStorage.child(backup, FILE);
         if (!copy.isFile()) write(copy, before);
-        NBTTagList groups = read(file).getTagList("Groups", 10);
+        NBTTagCompound snapshot = read(file);
+        NBTTagList groups = snapshot.getTagList("Groups", 10);
         List<Team> changed = new ArrayList<>();
         Set<UUID> removed = new HashSet<>();
         for (int i = 0; i < groups.tagCount(); i++) {
@@ -389,15 +429,19 @@ final class MigrationVending {
                 for (UUID id : ids(group, "Officers")) target.addOfficer(id);
                 for (UUID id : ids(group, "Members")) target.addMember(id);
             }
+            NBTTagCompound values = group.getCompoundTag("TeamData");
             target.getData(VM)
                 .readFromNBT(
-                    (NBTTagCompound) group.getCompoundTag("TeamData")
-                        .getCompoundTag(VM)
+                    (NBTTagCompound) values.getCompoundTag(VM)
+                        .copy());
+            if (values.hasKey(WIRELESS, 10)) target.getData(WIRELESS)
+                .readFromNBT(
+                    (NBTTagCompound) values.getCompoundTag(WIRELESS)
                         .copy());
             target.markDirty();
             changed.add(target);
         }
-        flush(changed, removed);
+        flush(changed, removed, hasWireless(snapshot));
     }
 
     static void retire(MoveRecord move, File backup) throws IOException {
@@ -408,18 +452,22 @@ final class MigrationVending {
                 .map(UUID::fromString)
                 .collect(Collectors.toList()));
         NBTTagCompound expected = read(file);
-        checkSource(expected, capture(players), MigrationStorage.child(backup, FILE));
+        checkSource(expected, capture(players, !move.joining()), MigrationStorage.child(backup, FILE));
         File copy = MigrationStorage.child(backup, FILE);
         if (!copy.isFile()) write(copy, expected);
         List<Team> changed = targets(players);
+        boolean wireless = hasWireless(expected);
         for (Team team : changed) {
             NBTTagCompound vm = data(team.getData(VM));
             clearWallets(vm);
             team.getData(VM)
                 .readFromNBT(vm);
+            ITeamData stored = team.getData(WIRELESS);
+            if (wireless && stored != null && wirelessBalance(data(stored)).signum() > 0)
+                stored.readFromNBT(data(TeamDataRegistry.construct(WIRELESS)));
             team.markDirty();
         }
-        flush(changed, Collections.emptySet());
+        flush(changed, Collections.emptySet(), wireless);
     }
 
     static void checkUnchanged(MoveRecord move) throws IOException {
@@ -430,7 +478,8 @@ final class MigrationVending {
                 new HashSet<>(
                     move.players.stream()
                         .map(UUID::fromString)
-                        .collect(Collectors.toList()))),
+                        .collect(Collectors.toList())),
+                !move.joining()),
             MigrationStorage.child(MigrationStorage.localDirectory(), "retired/" + move.id + "/" + FILE));
     }
 
@@ -454,9 +503,9 @@ final class MigrationVending {
                     }
                     if (original.equals(found)) continue;
                     NBTTagCompound cleared = (NBTTagCompound) original.copy();
-                    clearWallets(
-                        cleared.getCompoundTag("TeamData")
-                            .getCompoundTag(VM));
+                    NBTTagCompound values = cleared.getCompoundTag("TeamData");
+                    clearWallets(values.getCompoundTag(VM));
+                    values.removeTag(WIRELESS);
                     if (!canonical(cleared).equals(found)) {
                         valid = false;
                         break;
@@ -480,15 +529,31 @@ final class MigrationVending {
             .isFile()) return;
         File receipt = MigrationStorage
             .child(MigrationStorage.archives(), "team-moves/" + move.id + "/vending-imported");
-        if (!receipt.isFile()
-            || !hash.equals(new String(Files.readAllBytes(receipt.toPath()), java.nio.charset.StandardCharsets.UTF_8)))
-            throw new IOException(
-                "Нет подтверждения импорта кошельков VendingMachine на цели; исходные монеты сохранены");
+        if (!receipt.isFile() || !receipt(move, hash)
+            .equals(new String(Files.readAllBytes(receipt.toPath()), java.nio.charset.StandardCharsets.UTF_8)))
+            throw new IOException("Нет подтверждения импорта данных команды GTNHLib; исходные балансы сохранены");
+    }
+
+    static boolean hasWirelessSnapshot(MoveRecord move) throws IOException {
+        return move.vendingSnapshot != null && hasWireless(decode(move.vendingSnapshot));
+    }
+
+    private static boolean hasWireless(NBTTagCompound snapshot) {
+        NBTTagList groups = snapshot.getTagList("Groups", 10);
+        for (int i = 0; i < groups.tagCount(); i++) if (groups.getCompoundTagAt(i)
+            .getCompoundTag("TeamData")
+            .hasKey(WIRELESS, 10)) return true;
+        return false;
+    }
+
+    static String receipt(MoveRecord move, String hash) throws IOException {
+        return hasWirelessSnapshot(move) ? hash + "; wireless=1" : hash;
     }
 
     static void verifyImported(MoveRecord move) throws IOException {
         if (move.vendingSnapshot == null) return;
-        NBTTagList groups = decode(move.vendingSnapshot).getTagList("Groups", 10);
+        NBTTagCompound snapshot = decode(move.vendingSnapshot);
+        NBTTagList groups = snapshot.getTagList("Groups", 10);
         List<Team> teams = new ArrayList<>();
         for (int i = 0; i < groups.tagCount(); i++) {
             NBTTagCompound group = groups.getCompoundTagAt(i);
@@ -504,12 +569,17 @@ final class MigrationVending {
                                 group.getCompoundTag("TeamData")
                                     .getCompoundTag(VM))))
                 throw new IOException("Кошелёк VendingMachine не совпадает со снимком: " + group.getString("TeamName"));
+            NBTTagCompound values = group.getCompoundTag("TeamData");
+            if (values.hasKey(WIRELESS, 10) && !data(
+                existing.get(0)
+                    .getData(WIRELESS)).equals(values.getCompoundTag(WIRELESS)))
+                throw new IOException("Баланс wireless EU не совпадает со снимком: " + group.getString("TeamName"));
             teams.add(existing.get(0));
         }
-        flush(teams, Collections.emptySet());
+        flush(teams, Collections.emptySet(), hasWireless(snapshot));
     }
 
-    private static void flush(List<Team> teams, Set<UUID> removed) throws IOException {
+    private static void flush(List<Team> teams, Set<UUID> removed, boolean wireless) throws IOException {
         net.minecraft.world.WorldServer world = MinecraftServer.getServer()
             .worldServerForDimension(0);
         if (TeamDataSaver.INSTANCE == null || world == null) throw new IOException("Не загружены команды GTNHLib");
@@ -531,10 +601,12 @@ final class MigrationVending {
                 "gtnhteams/" + team.getTeamId() + ".json");
             try (Reader reader = Files.newBufferedReader(file.toPath(), java.nio.charset.StandardCharsets.UTF_8)) {
                 NBTTagCompound saved = (NBTTagCompound) NBTJson.toNbt(new JsonParser().parse(reader));
-                if (!canonical(
-                    saved.getCompoundTag("TeamData")
-                        .getCompoundTag(VM)).equals(data(team.getData(VM))))
+                NBTTagCompound values = saved.getCompoundTag("TeamData");
+                if (!canonical(values.getCompoundTag(VM)).equals(data(team.getData(VM))))
                     throw new IOException("Кошелёк VendingMachine не сохранился: " + team.getTeamId());
+                ITeamData stored = team.getData(WIRELESS);
+                if (wireless && stored != null && !data(stored).equals(values.getCompoundTag(WIRELESS)))
+                    throw new IOException("Баланс wireless EU не сохранился: " + team.getTeamId());
             }
         }
     }

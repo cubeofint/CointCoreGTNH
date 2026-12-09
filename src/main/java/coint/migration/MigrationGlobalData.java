@@ -86,19 +86,24 @@ final class MigrationGlobalData {
             }
             if (Loader.isModLoaded("gregtech") && !move.joining()) {
                 Set<UUID> leaders = leaders(move);
-                Class<?> space = Class.forName(SPACE), energy = Class.forName(ENERGY);
-                NBTTagCompound balances = new NBTTagCompound(), teams = new NBTTagCompound();
-                for (UUID leader : leaders) balances.setString(
-                    leader.toString(),
-                    energy.getMethod("getUserEU", UUID.class)
-                        .invoke(null, leader)
-                        .toString());
+                Class<?> space = Class.forName(SPACE);
+                NBTTagCompound teams = new NBTTagCompound();
+                // New GregTech stores wireless EU in the GTNHLib team snapshot.
+                if (!MigrationVending.hasTeamWireless()) {
+                    Class<?> energy = Class.forName(ENERGY);
+                    NBTTagCompound balances = new NBTTagCompound();
+                    for (UUID leader : leaders) balances.setString(
+                        leader.toString(),
+                        energy.getMethod("getUserEU", UUID.class)
+                            .invoke(null, leader)
+                            .toString());
+                    result.setTag("EU", balances);
+                }
                 for (String id : move.players) teams.setString(
                     id,
                     space.getMethod("getLeader", UUID.class)
                         .invoke(null, UUID.fromString(id))
                         .toString());
-                result.setTag("EU", balances);
                 result.setTag("GTTeams", teams);
                 Field projects = space.getField("spaceTeamProjects");
                 Map<?, ?> all = (Map<?, ?>) projects.get(null);
@@ -150,6 +155,17 @@ final class MigrationGlobalData {
         }
     }
 
+    static void checkWirelessFormat(NBTTagCompound data) throws IOException {
+        if (MigrationVending.hasTeamWireless() && hasLegacyEnergy(data))
+            throw new IOException("Архив содержит баланс wireless EU в формате старой версии GregTech");
+    }
+
+    private static boolean hasLegacyEnergy(NBTTagCompound data) {
+        NBTTagCompound balances = data.getCompoundTag("EU");
+        for (Object id : balances.func_150296_c()) if (!"0".equals(balances.getString(id.toString()))) return true;
+        return false;
+    }
+
     static void retain(File staging, MoveRecord move) throws IOException {
         File root = retained(move);
         File copy = MigrationStorage.child(root, FILE);
@@ -175,12 +191,17 @@ final class MigrationGlobalData {
         long now = System.currentTimeMillis();
         a.setString("ChunkBonus", coint.chunkbonus.ChunkBonus.migrationNormalized(a.getString("ChunkBonus"), now));
         b.setString("ChunkBonus", coint.chunkbonus.ChunkBonus.migrationNormalized(b.getString("ChunkBonus"), now));
+        if (MigrationVending.hasTeamWireless()) {
+            if (!hasLegacyEnergy(a)) a.removeTag("EU");
+            if (!hasLegacyEnergy(b)) b.removeTag("EU");
+        }
         return a.equals(b);
     }
 
     @SuppressWarnings("unchecked")
     static void apply(NBTTagCompound data, MoveRecord move, boolean clear) throws IOException {
         preflight(move);
+        checkWirelessFormat(data);
         coint.chunkbonus.ChunkBonus.migrationRestore(data.getString("ChunkBonus"), move.names, clear);
         try {
             if (data.hasKey("BloodMagic", 10)) {
@@ -195,26 +216,33 @@ final class MigrationGlobalData {
             }
             if (data.hasKey("GTTeams", 10)) {
                 if (!Loader.isModLoaded("gregtech")) throw new IOException("На цели нет GregTech");
-                Class<?> space = Class.forName(SPACE), energy = Class.forName(ENERGY);
+                Class<?> space = Class.forName(SPACE);
                 NBTTagCompound teams = data.getCompoundTag("GTTeams"), balances = data.getCompoundTag("EU");
-                for (Object raw : balances.func_150296_c()) {
-                    String id = raw.toString();
-                    if (!move.players.contains(id)) throw new IOException("Чужой EU owner в архиве");
-                    space.getMethod("putInTeam", UUID.class, UUID.class)
-                        .invoke(null, UUID.fromString(id), UUID.fromString(id));
-                }
+                Set<String> projectLeaders = new HashSet<>();
                 for (String id : move.players) {
                     String leader = teams.getString(id);
                     if (!move.players.contains(leader)) throw new IOException("Чужой лидер GT в архиве");
-                    space.getMethod("putInTeam", UUID.class, UUID.class)
-                        .invoke(null, UUID.fromString(id), UUID.fromString(leader));
+                    projectLeaders.add(leader);
                 }
-                for (Object raw : balances.func_150296_c()) {
-                    String id = raw.toString();
-                    BigInteger amount = new BigInteger(balances.getString(id));
-                    if (amount.signum() < 0) throw new IOException("Отрицательная wireless EU");
-                    energy.getMethod("setUserEU", UUID.class, BigInteger.class)
-                        .invoke(null, UUID.fromString(id), clear ? BigInteger.ZERO : amount);
+                for (String id : projectLeaders) {
+                    UUID leader = UUID.fromString(id);
+                    space.getMethod("putInTeam", UUID.class, UUID.class)
+                        .invoke(null, leader, leader);
+                }
+                for (String id : move.players) {
+                    space.getMethod("putInTeam", UUID.class, UUID.class)
+                        .invoke(null, UUID.fromString(id), UUID.fromString(teams.getString(id)));
+                }
+                if (!MigrationVending.hasTeamWireless()) {
+                    Class<?> energy = Class.forName(ENERGY);
+                    for (Object raw : balances.func_150296_c()) {
+                        String id = raw.toString();
+                        if (!projectLeaders.contains(id)) throw new IOException("Чужой EU owner в архиве");
+                        BigInteger amount = new BigInteger(balances.getString(id));
+                        if (amount.signum() < 0) throw new IOException("Отрицательная wireless EU");
+                        energy.getMethod("setUserEU", UUID.class, BigInteger.class)
+                            .invoke(null, UUID.fromString(id), clear ? BigInteger.ZERO : amount);
+                    }
                 }
                 Field projects = space.getField("spaceTeamProjects");
                 Map<Object, Object> all = (Map<Object, Object>) projects.get(null);
@@ -224,7 +252,7 @@ final class MigrationGlobalData {
                     .invoke(gson, data.getString("GTProjects"), projects.getGenericType());
                 for (Object id : incoming.keySet()) if (!move.players.contains(id.toString()))
                     throw new IOException("Чужие космические проекты в архиве");
-                for (Object raw : balances.func_150296_c()) all.remove(UUID.fromString(raw.toString()));
+                for (String leader : projectLeaders) all.remove(UUID.fromString(leader));
                 if (!clear) all.putAll(incoming);
                 ((WorldSavedData) Class.forName(SPACE_SAVE)
                     .getField("INSTANCE")

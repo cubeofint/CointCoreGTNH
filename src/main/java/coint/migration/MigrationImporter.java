@@ -553,7 +553,7 @@ public final class MigrationImporter {
         try {
             MigrationCosmetics.check(staging, manifest);
             MigrationBackpacks.check(staging, manifest);
-            MigrationVending.check(staging, manifest);
+            MigrationVending.check(staging, manifest, operation.move);
         } catch (IOException e) {
             return e.getMessage();
         }
@@ -561,7 +561,7 @@ public final class MigrationImporter {
             try {
                 MigrationChunks.checkClaims(operation.move, true);
                 MigrationGlobalData.preflight(operation.move);
-                MigrationGlobalData.read(staging);
+                MigrationGlobalData.checkWirelessFormat(MigrationGlobalData.read(staging));
                 if (!MigrationChunks.prepare(manifest)) return RETRY;
             } catch (IOException e) {
                 return e.getMessage();
@@ -813,7 +813,7 @@ public final class MigrationImporter {
     static void installGlobalData(File staging, Map<String, Object> manifest, File backup, MoveRecord move)
         throws IOException {
         if (move != null) MigrationGlobalData.apply(MigrationGlobalData.read(staging), move, false);
-        MigrationVending.install(staging, manifest, backup);
+        MigrationVending.install(staging, manifest, backup, move);
     }
 
     static List<File> playerFiles(File root, String uuid, String name) {
