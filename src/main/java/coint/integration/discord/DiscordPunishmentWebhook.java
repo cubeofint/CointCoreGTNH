@@ -1,16 +1,24 @@
 package coint.integration.discord;
 
+import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URI;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.NoSuchFileException;
+import java.nio.file.Path;
+import java.nio.file.Paths;
 import java.time.Instant;
 import java.time.format.DateTimeFormatter;
+import java.util.Properties;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+
+import net.minecraft.server.MinecraftServer;
 
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
@@ -21,20 +29,33 @@ import coint.util.TimeUtil;
 
 public final class DiscordPunishmentWebhook {
 
+    private static final Path CONFIG_PATH = Paths.get("cointcore", "discord-punishments.properties");
     private static final DateTimeFormatter ISSUED_AT = DateTimeFormatter.ofPattern("dd.MM.yyyy HH:mm:ss 'МСК'")
         .withZone(TimeUtil.getZone());
     private static final int FIELD_LIMIT = 1024;
     private static final int MAX_ATTEMPTS = 3;
+    private static URL endpoint;
     private static ExecutorService executor;
 
     private DiscordPunishmentWebhook() {}
 
-    public static synchronized void log(String type, String player, String issuer, String reason, long issuedAt,
-        Long expiresAt) {
-        String configuredUrl = DiscordModerationWebhook.trim(CointConfig.discord.punishmentWebhookUrl);
+    public static synchronized void reload(MinecraftServer server) {
+        endpoint = null;
+        if (server == null || !server.isDedicatedServer()) return;
+
+        String configuredUrl;
+        try (BufferedReader reader = Files.newBufferedReader(CONFIG_PATH, StandardCharsets.UTF_8)) {
+            Properties properties = new Properties();
+            properties.load(reader);
+            configuredUrl = DiscordModerationWebhook.trim(properties.getProperty("webhookUrl"));
+        } catch (NoSuchFileException e) {
+            configuredUrl = DiscordModerationWebhook.trim(CointConfig.discord.punishmentWebhookUrl);
+        } catch (IOException | IllegalArgumentException e) {
+            CointCore.LOG.warn("[Discord] Could not read punishment webhook settings from {}", CONFIG_PATH);
+            return;
+        }
         if (configuredUrl.isEmpty()) return;
 
-        URL endpoint;
         try {
             URI uri = URI.create(configuredUrl);
             if (!"https".equalsIgnoreCase(uri.getScheme()) || uri.getHost() == null
@@ -47,8 +68,13 @@ public final class DiscordPunishmentWebhook {
                 .toURL();
         } catch (IllegalArgumentException | IOException e) {
             CointCore.LOG.warn("[Discord] Invalid punishment webhook URL");
-            return;
         }
+    }
+
+    public static synchronized void log(String type, String player, String issuer, String reason, long issuedAt,
+        Long expiresAt) {
+        URL target = endpoint;
+        if (target == null) return;
 
         byte[] body = payload(type, player, issuer, reason, issuedAt, expiresAt).toString()
             .getBytes(StandardCharsets.UTF_8);
@@ -59,7 +85,7 @@ public final class DiscordPunishmentWebhook {
                 return thread;
             });
         }
-        executor.execute(() -> post(endpoint, body));
+        executor.execute(() -> post(target, body));
     }
 
     private static JsonObject payload(String type, String player, String issuer, String reason, long issuedAt,
@@ -159,6 +185,7 @@ public final class DiscordPunishmentWebhook {
     }
 
     public static synchronized void shutdown() {
+        endpoint = null;
         if (executor == null) return;
         executor.shutdown();
         try {

@@ -144,6 +144,7 @@ public class CommonProxy {
     }
 
     public void serverAboutToStart(FMLServerAboutToStartEvent event) {
+        DiscordPunishmentWebhook.reload(event.getServer());
         EpochRegistry.init(event);
         DmLogger.init(new java.io.File("."));
         CointCore.LOG.info("CointCore GTNH initialized successfully");

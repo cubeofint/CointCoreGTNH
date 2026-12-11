@@ -4,10 +4,12 @@ import net.minecraft.command.CommandBase;
 import net.minecraft.command.ICommandSender;
 import net.minecraft.command.WrongUsageException;
 import net.minecraft.entity.player.EntityPlayer;
+import net.minecraft.server.MinecraftServer;
 import net.minecraft.util.ChatComponentText;
 
 import coint.CointConfig;
 import coint.epochsync.EpochRegistry;
+import coint.integration.discord.DiscordPunishmentWebhook;
 import coint.integration.serverutilities.RanksManager;
 import coint.worldtravel.WorldTravelManager;
 import serverutils.lib.util.permission.DefaultPermissionLevel;
@@ -55,6 +57,7 @@ public class CommandReload extends CommandBase {
             }
             case "config": {
                 CointConfig.reload();
+                DiscordPunishmentWebhook.reload(MinecraftServer.getServer());
                 sender.addChatMessage(new ChatComponentText("Reloaded"));
                 return;
             }
