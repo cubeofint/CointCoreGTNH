@@ -31,6 +31,7 @@ import com.mojang.authlib.GameProfile;
 
 import coint.CointConfig;
 import coint.CointCore;
+import coint.integration.discord.DiscordPunishmentWebhook;
 import coint.player.CointPlayer;
 import coint.player.Mute;
 import coint.player.PlayerLookup;
@@ -62,7 +63,8 @@ public final class ClusterSanctions {
     /** The newest change applied for each row, so a row read again is not applied again. */
     private static final Map<String, Long> seen = new HashMap<>();
 
-    private static volatile boolean applying;
+    // Applying a remote row can overlap with a local moderation command from RCON.
+    private static final ThreadLocal<Boolean> applyingRemote = new ThreadLocal<>();
     private static volatile boolean synced;
     private static boolean pollInFlight, uploaded;
     private static long cursor = -1, nextPruneAt;
@@ -175,7 +177,7 @@ public final class ClusterSanctions {
         GameProfile profile = new GameProfile(UUID.fromString(row.target), row.name);
         // Read through the list: that drops run-out entries first.
         Object current = bans.func_152683_b(profile);
-        applying = true;
+        applyingRemote.set(true);
         try {
             if (!active) {
                 if (current != null) {
@@ -191,7 +193,7 @@ public final class ClusterSanctions {
                 new UserListBansEntry(profile, new Date(row.createdMs), row.issuer, row.expiresDate(), row.reason));
             CointCore.LOG.info("[Cluster] {} banned on {}: {}", row.name, row.nodeId, row.reason);
         } finally {
-            applying = false;
+            applyingRemote.remove();
         }
         for (EntityPlayerMP player : players(scm)) {
             if (player.getUniqueID()
@@ -204,7 +206,7 @@ public final class ClusterSanctions {
     private static void applyIpBan(ServerConfigurationManager scm, Row row, boolean active) {
         BanList bans = scm.getBannedIPs();
         Object current = bans.func_152683_b(row.target);
-        applying = true;
+        applyingRemote.set(true);
         try {
             if (!active) {
                 if (current != null) {
@@ -220,7 +222,7 @@ public final class ClusterSanctions {
                 new IPBanEntry(row.target, new Date(row.createdMs), row.issuer, row.expiresDate(), row.reason));
             CointCore.LOG.info("[Cluster] IP {} banned on {}: {}", row.target, row.nodeId, row.reason);
         } finally {
-            applying = false;
+            applyingRemote.remove();
         }
         for (EntityPlayerMP player : players(scm)) {
             if (row.target.equals(player.getPlayerIP())) {
@@ -272,18 +274,21 @@ public final class ClusterSanctions {
 
     /** A ban list here got an entry (any command or mod). Called by a mixin. */
     public static void onLocalAdded(Object list, Object entry) {
-        if (applying || !enabled()) {
+        if (Boolean.TRUE.equals(applyingRemote.get())) {
             return;
         }
         Row row = rowOf(kindOf(list), entry, false, false);
         if (row != null) {
-            send(row);
+            if (enabled()) send(row);
+            if (BAN.equals(row.kind) && row.isActive(System.currentTimeMillis())) {
+                DiscordPunishmentWebhook.log("Бан", row.name, row.issuer, row.reason, row.createdMs, row.expiresMs);
+            }
         }
     }
 
     /** An entry left a ban list here. Called by a mixin. */
     public static void onLocalRemoved(Object list, Object key) {
-        if (applying || !enabled()) {
+        if (Boolean.TRUE.equals(applyingRemote.get()) || !enabled()) {
             return;
         }
         String kind = kindOf(list);
@@ -304,19 +309,12 @@ public final class ClusterSanctions {
         send(new Row(kind, target, name, "", "", System.currentTimeMillis(), null, true, false));
     }
 
-    public static void publishMute(UUID id, String name, String issuer, String reason, long expiresAt) {
+    public static void publishMute(UUID id, String name, String issuer, String reason, long issuedAt, long expiresAt) {
         if (enabled()) {
-            send(
-                new Row(
-                    MUTE,
-                    id.toString(),
-                    name,
-                    issuer,
-                    reason,
-                    System.currentTimeMillis(),
-                    expiresAt,
-                    false,
-                    false));
+            send(new Row(MUTE, id.toString(), name, issuer, reason, issuedAt, expiresAt, false, false));
+        }
+        if (expiresAt > issuedAt) {
+            DiscordPunishmentWebhook.log("Мут", name, issuer, reason, issuedAt, expiresAt);
         }
     }
 

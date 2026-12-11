@@ -390,6 +390,11 @@ public class CointConfig {
         @Config.Reloadable(RELOAD)
         public String logChannelId;
 
+        @Config.Comment("Discord webhook URL for new player bans and mutes. Keep private; empty disables sending")
+        @Config.DefaultString("")
+        @Config.Reloadable(RELOAD)
+        public String punishmentWebhookUrl;
+
         @Config.Comment("Send global Minecraft chat to the main Discord channel")
         @Config.DefaultBoolean(true)
         @Config.Reloadable(RELOAD)

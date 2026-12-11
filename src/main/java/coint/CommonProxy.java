@@ -18,6 +18,7 @@ import coint.http.HubWebSocket;
 import coint.integration.appliedenergistics2.LiteCraftingMode;
 import coint.integration.discord.DiscordGlobalBridge;
 import coint.integration.discord.DiscordModerationWebhook;
+import coint.integration.discord.DiscordPunishmentWebhook;
 import coint.integration.gregtechnightmare.GTNRecipes;
 import coint.integration.personalspace.PDimRewardSyncEvents;
 import coint.integration.personalspace.PersonalSpaceTeamReward;
@@ -217,6 +218,7 @@ public class CommonProxy {
         DmLogger.close();
         DiscordGlobalBridge.shutdown();
         DiscordModerationWebhook.shutdown();
+        DiscordPunishmentWebhook.shutdown();
         if (CointConfig.api.wsEnabled) {
             HubWebSocket.get()
                 .closeNormal("Перезагрузка");

@@ -87,19 +87,30 @@ public class CommandMute extends CommandBase {
         if (player != null) {
             player.mute(sender, reason, durationMs);
             name = player.getName();
-            ClusterSanctions
-                .publishMute(player.getId(), name, sender.getCommandSenderName(), reason, player.getMute().expiresAt);
+            long expiresAt = player.getMute().expiresAt;
+            ClusterSanctions.publishMute(
+                player.getId(),
+                name,
+                sender.getCommandSenderName(),
+                reason,
+                expiresAt - durationMs,
+                expiresAt);
         } else {
             String muteReason = reason;
-            ClusterSanctions.withClusterProfile(
-                sender,
-                args[0],
-                profile -> ClusterSanctions.publishMute(
+            ClusterSanctions.withClusterProfile(sender, args[0], profile -> {
+                if (!ClusterSanctions.sharesMutes()) {
+                    sender.addChatMessage(new ChatComponentText("§cКластер недоступен."));
+                    return;
+                }
+                long issuedAt = System.currentTimeMillis();
+                ClusterSanctions.publishMute(
                     profile.getId(),
                     profile.getName(),
                     sender.getCommandSenderName(),
                     muteReason,
-                    System.currentTimeMillis() + durationMs));
+                    issuedAt,
+                    issuedAt + durationMs);
+            });
             return;
         }
 
