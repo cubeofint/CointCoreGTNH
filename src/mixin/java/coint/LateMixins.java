@@ -23,6 +23,7 @@ public enum LateMixins implements IMixins {
             "appliedenergistics2.MixinSlotCraftingTermBatchRefresh",
             "appliedenergistics2.AccessorNetworkMonitor",
             "appliedenergistics2.MixinNetworkMonitorListenerSnapshot",
+            "appliedenergistics2.MixinMonitorPassThroughSubscription",
             "appliedenergistics2.MixinPartExportBusOreCache",
             "appliedenergistics2.MixinImportBusProgressGuard",
             "appliedenergistics2.AccessorAdaptorIInventory",
