@@ -16,6 +16,7 @@ public enum TargetMod implements ITargetMod {
     ENDERIO("EnderIO"),
     FORESTRY("Forestry"),
     GALACTICRAFT("GalacticraftCore"),
+    GENDUSTRY("gendustry"),
     GREGTECH("gregtech"),
     HARVESTCRAFT("harvestcraft"),
     HEE("HardcoreEnderExpansion"),

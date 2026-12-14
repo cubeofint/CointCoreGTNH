@@ -89,6 +89,10 @@ public enum LateMixins implements IMixins {
         .setPhase(Phase.LATE)
         .addCommonMixins("galacticraft.MixinGCPlayerHandler")),
 
+    GENDUSTRY(new MixinBuilder("Gendustry").addRequiredMod(TargetMod.GENDUSTRY)
+        .setPhase(Phase.LATE)
+        .addCommonMixins("gendustry.MixinTileImprinter")),
+
     GREGTECH_LEGACY_ENERGY(new MixinBuilder("GregTech legacy energy routing").addRequiredMod(TargetMod.GREGTECH)
         .setApplyIf(LateMixins::needsLegacyEnergyPatches)
         .setPhase(Phase.LATE)
